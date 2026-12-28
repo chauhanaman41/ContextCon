@@ -9,6 +9,11 @@ async function proxyRequest(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> }
 ) {
+  const origin = process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000";
+  if (request.headers.get("host") !== new URL(origin).host ||
+      (request.method === "POST" && request.headers.get("origin") !== origin)) {
+    return NextResponse.json({detail:"Untrusted dashboard origin"}, {status:403});
+  }
   const token = process.env.QH_OPERATOR_TOKEN;
   if (!token) {
     return NextResponse.json(

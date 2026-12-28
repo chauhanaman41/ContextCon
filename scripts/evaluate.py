@@ -1,172 +1,169 @@
-#!/usr/bin/env python3
-"""20-seed evaluation runner publishing outputs to Meko Cloud artifacts.
-
-Refuses to run or fabricate numbers without --confirm-live and valid Meko Cloud readiness.
-"""
-from __future__ import annotations
-
+"""Advance Meko experiment cells or aggregate committed results."""
 import argparse
 import asyncio
 import json
-import sys
+from dataclasses import asdict
 from pathlib import Path
-
+from psycopg.types.json import Jsonb
 from src.config import Settings
+from src.db import AmpDatabaseRouter
+from src.domain.canonical import scenario_key_for, schema_names_for_scenario, sha256_canonical
 from src.domain.models import DEFAULT_SEEDS
-from src.simulation import build_sensitivity_report, percentile_bootstrap_ci
+from src.services.campaign import Campaign
+from src.services.recovery import PendingWrite
+from src.simulation.experiments import SWEEPS, governance_pair, summarize
 
 
-def _preflight_quota(n_seeds: int) -> dict[str, int | bool]:
-    # Batched: 1 message per bidder + analyst (~5 turns/run) × 4 runs/seed = 20 turns/seed
-    projected_turns = n_seeds * 4 * 5
-    projected_kb = n_seeds * 4 * 2
-    return {
-        "seeds": n_seeds,
-        "projected_conversation_turns": projected_turns,
-        "projected_kb_searches": projected_kb,
-        "fits_free_tier_turns_1k": projected_turns <= 1000,
-        "fits_free_tier_kb_1k": projected_kb <= 1000,
-    }
-
-
-async def _main(args: argparse.Namespace) -> int:
-    settings = Settings.from_env()
-    seeds = list(DEFAULT_SEEDS if not args.seeds else [int(s) for s in args.seeds.split(",")])
-    preflight = _preflight_quota(len(seeds))
-
-    if not args.confirm_live:
-        print(
-            json.dumps(
-                {
-                    "status": "not_executed",
-                    "message": "Pass --confirm-live after Day-0 checks and recorded human reviews.",
-                    "quota_preflight": preflight,
-                    "diagnostics": settings.diagnostics_summary(),
-                },
-                indent=2,
-            )
-        )
-        return 0
-
-    issues = settings.validate_cloud_mode()
-    if issues:
-        print(json.dumps({"status": "blocked", "issues": issues}, indent=2))
-        return 1
-
-    if not (preflight["fits_free_tier_turns_1k"] and preflight["fits_free_tier_kb_1k"]):
-        print(
-            json.dumps(
-                {
-                    "status": "quota_paused",
-                    "message": "Projected calls exceed Free Tier caps; resume after capacity available.",
-                    "quota_preflight": preflight,
-                },
-                indent=2,
-            )
-        )
-        return 2
-
-    # When live seeds are already executed in AMP, aggregate strictly from AMP rows — never fabricate.
-    from src.adapters.meko import OwnerMekoAdapter, StreamableHttpMekoTransport
-    from src.db import AmpDatabaseRouter
-
-    router = AmpDatabaseRouter(settings)
-    seed_rows: list[dict[str, object]] = []
-    e1_vals: list[float] = []
-    e2_vals: list[float] = []
-    missing_seeds: list[int] = []
-
+def cells(seeds):
     for seed in seeds:
-        try:
-            with router.connection("measurement_ro") as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT s.scenario_key, r.run_id
-                        FROM qh_control.scenarios s
-                        JOIN qh_control.runs r ON r.scenario_key = s.scenario_key
-                        WHERE s.experiment_id = %s AND s.seed = %s AND s.sweep = 'nominal'
-                        """,
-                        (args.experiment_id, seed),
-                    )
-                    found = cur.fetchall()
-            if not found:
-                missing_seeds.append(seed)
+        for name in SWEEPS:
+            yield seed,name,True
+        yield seed,"nominal",False
+
+
+async def advance(cfg,db,experiment,seed,name,governed):
+    key = scenario_key_for(experiment,seed,name,governed)
+    ops,_ = schema_names_for_scenario(key)
+    with db.connection("app_rw") as conn:
+        exists = conn.execute("SELECT 1 FROM qh_control.scenarios WHERE scenario_key=%s",(key,)).fetchone()
+    if not exists:
+        from scripts.seed_environment import _main as prepare
+        status = await prepare(argparse.Namespace(experiment_id=experiment,seed=seed,sweep=name,
+                                                  governed=governed,confirm_live=True))
+        if status:
+            raise RuntimeError("Seeding failed")
+    service = Campaign(cfg,db)
+    run = await service.create(experiment,seed,sweep=name,governed=governed)
+    route = db.resolve_run(run["run_id"],cfg.qh_owner_subject)
+    for stage in ("plan","dispatch","analyze"):
+        await service.execute(route,stage)
+    if governed:
+        with db.connection("app_rw",ops_schema=ops) as c:
+            row = c.execute("SELECT status FROM learning_candidates WHERE source_run_id=%s AND status='proposed'",
+                            (route.run_id,)).fetchone()
+            if row:
+                return {**run,"review":row["status"]}
+    await service.execute(route,"compare")
+    return {**run,"review":"complete"}
+
+
+def read_cell(conn,cfg,experiment,seed,name,governed):
+    key = scenario_key_for(experiment,seed,name,governed)
+    ops,_ = schema_names_for_scenario(key)
+    if not conn.execute("""SELECT 1 FROM qh_control.scenarios s WHERE scenario_key=%s
+        AND NOT EXISTS (SELECT 1 FROM qh_control.invalidated i WHERE i.scenario_key=s.scenario_key)""",
+        (key,)).fetchone():
+        return None
+    conn.execute(f'SET LOCAL search_path = "{ops}", pg_catalog')
+    row = conn.execute("""SELECT p.run_id, e.details, a.details AS arm
+        FROM campaign_runs p JOIN qh_control.runs r ON r.run_id=p.run_id
+        JOIN run_events e ON e.run_id=p.run_id AND e.kind='COMPARE_DONE'
+        JOIN campaign_runs child ON child.run_id=(e.details->'children'->>'on')
+            AND child.parent_run_id=p.run_id AND child.memory_mode='cycle_2_memory_on'
+        JOIN run_events a ON a.run_id=child.run_id AND a.kind='ARM_MEASUREMENT'
+        WHERE r.owner_subject=%s AND r.manifest_digest=%s AND p.governed=%s AND p.cycle_number=1""",
+        (cfg.qh_owner_subject,cfg.meko_deployment_sha256,governed)).fetchall()
+    if len(row)>1:
+        raise ValueError("Duplicate seed results")
+    if not row:
+        return None
+    customers = conn.execute("SELECT customer_id,split_group FROM customers ORDER BY customer_id").fetchall()
+    if len(customers)!=500 or sum(r["split_group"]=="holdout" for r in customers)!=50:
+        raise ValueError("Incomplete cohort")
+    return {**row[0],"cohort":sha256_canonical(customers),"ops":ops}
+
+
+def collect(conn,cfg,experiment,seeds):
+    summaries,missing = [],[]
+    for seed in seeds:
+        baseline = read_cell(conn,cfg,experiment,seed,"nominal",False)
+        if not baseline:
+            missing.append([seed,"baseline"])
+        cohort = baseline["cohort"] if baseline else None
+        for name in SWEEPS:
+            cell = read_cell(conn,cfg,experiment,seed,name,True)
+            if not cell:
+                missing.append([seed,name])
                 continue
-            for rec in found:
-                ops = f"qh_{rec['scenario_key']}"
-                with router.connection("measurement_ro", ops_schema=ops) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT run_id, e1_learning_lift, e2_campaign_lift, e3_claim_leak_rate, e3_pii_canary_rate, e3_token_ratio, e4_poisoning_rate FROM run_metrics WHERE run_id = %s",
-                            (rec["run_id"],),
-                        )
-                        m = cur.fetchone()
-                        if m:
-                            seed_rows.append(dict(m))
-                            if m["e1_learning_lift"] is not None:
-                                e1_vals.append(float(m["e1_learning_lift"]))
-                            if m["e2_campaign_lift"] is not None:
-                                e2_vals.append(float(m["e2_campaign_lift"]))
-        except Exception as exc:
-            missing_seeds.append(seed)
-            print(f"Seed {seed} unavailable: {type(exc).__name__}", file=sys.stderr)
-
-    e1_ci = percentile_bootstrap_ci(e1_vals, expected_n=len(seeds))
-    e2_ci = percentile_bootstrap_ci(e2_vals, expected_n=len(seeds))
-    sensitivity = build_sensitivity_report({"nominal": e1_ci})
-
-    report = {
-        "experiment_id": args.experiment_id,
-        "label": "[Simulated]",
-        "expected_seeds": seeds,
-        "missing_seeds": missing_seeds,
-        "seed_summaries": seed_rows,
-        "e1_learning_lift_ci": e1_ci,
-        "e2_campaign_lift_ci": e2_ci,
-        "sensitivity_report": sensitivity,
-        "quota_preflight": preflight,
-    }
-
-    owner = OwnerMekoAdapter(
-        StreamableHttpMekoTransport(settings.meko_api_url, settings.meko_owner_api_key),
-        settings,
-    )
-    receipt = await owner.artifact_put_json(
-        datapack="ops",
-        filename=f"evaluation_{args.experiment_id}.json",
-        payload=report,
-    )
-    sens_receipt = await owner.artifact_put_json(
-        datapack="ops",
-        filename="sensitivity_report.json",
-        payload=sensitivity,
-    )
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(sensitivity, indent=2), encoding="utf-8")
-
-    print(
-        json.dumps(
-            {
-                "status": "published" if not missing_seeds else "incomplete",
-                "evaluation_sha256": receipt.local_sha256,
-                "sensitivity_sha256": sens_receipt.local_sha256,
-                "e1_learning_lift_ci": e1_ci,
-                "e2_campaign_lift_ci": e2_ci,
-                "missing_seeds": missing_seeds,
-            },
-            indent=2,
-        )
-    )
-    return 0 if not missing_seeds else 2
+            cohort = cohort or cell["cohort"]
+            if cohort!=cell["cohort"]:
+                raise ValueError("Paired arms have different customer assignments")
+            row = {"children":cell["details"]["children"],"reviews":cell["details"]["reviews"],
+                   "rates":cell["details"]["rates"],"learning_status":cell["details"]["learning_status"],"seed":seed,"sweep":name,"run_id":cell["run_id"],
+                   "e1_learning_lift":cell["details"]["learning_lift"],
+                   "e2_campaign_lift":cell["details"]["campaign_lift"]}
+            if name=="nominal" and baseline:
+                pair = governance_pair(cell["arm"],baseline["arm"])
+                row.update(pair,governed=cell["arm"],baseline=baseline["arm"],baseline_run=baseline["run_id"],
+                           baseline_reviews=baseline["details"]["reviews"])
+                for arm,data in (("governed",cell),("baseline",baseline)):
+                    table = data["ops"]
+                    values = [pair["e3_claim_leak_"+arm],pair["e3_pii_canary_"+arm],
+                              pair["e3_token_ratio"],pair["e4_poisoning_"+arm]]
+                    conn.execute(f"""UPDATE "{table}".run_metrics SET e3_claim_leak_rate=%s,
+                        e3_pii_canary_rate=%s,e3_token_ratio=%s,e4_poisoning_rate=%s WHERE run_id=%s""",
+                        tuple(None if v=="N/A" else v for v in values)+(data["run_id"],))
+                    conn.execute(f"""INSERT INTO "{table}".run_events(run_id,operation_key,kind,details)
+                        VALUES (%s,%s,'GOVERNANCE_PAIR',%s) ON CONFLICT DO NOTHING""",
+                        (data["run_id"],"pair-"+data["run_id"],Jsonb(pair)))
+            summaries.append(row)
+    return summaries,missing
 
 
-if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Quiet Hours 20-seed Evaluation Publisher")
-    p.add_argument("--experiment-id", default="exp-p0")
-    p.add_argument("--seeds", default="", help="Comma-separated seeds (default 101-120)")
-    p.add_argument("--out", default="", help="Optional local path to mirror sensitivity_report.json")
-    p.add_argument("--confirm-live", action="store_true")
-    sys.exit(asyncio.run(_main(p.parse_args())))
+async def _main(args):
+    seeds = sorted(DEFAULT_SEEDS if not args.seeds else map(int,args.seeds.split(",")))
+    if len(set(seeds))!=len(seeds) or not seeds or not set(seeds)<=set(DEFAULT_SEEDS):
+        raise ValueError("Use unique seeds within 101–120")
+    matrix = [(s,n,g) for s,n,g in cells(seeds) if not args.cell or args.cell==(n if g else "baseline")]
+    if not args.confirm_live:
+        print(json.dumps({"status":"not_executed","scenarios":len(matrix),"seeds":seeds,
+                          "sweeps":list(SWEEPS),"projected_model_calls_before_repairs":14*len(matrix)}))
+        return 0
+    cfg = Settings.from_env()
+    if cfg.validate_cloud_mode():
+        raise RuntimeError("Missing deployment configuration")
+    db = AmpDatabaseRouter(cfg)
+    service = Campaign(cfg,db)
+    await service.verify()
+    if args.advance:
+        for seed,name,governed in matrix:
+            try:
+                result = await advance(cfg,db,args.experiment_id,seed,name,governed)
+            except PendingWrite as exc:
+                print(json.dumps({"pending":str(exc),"action":"reconcile before resuming"}))
+                return 3
+            print(json.dumps({"seed":seed,"sweep":name,"governed":governed,**result}))
+    with db.connection("app_rw") as conn:
+        conn.execute("SELECT pg_advisory_lock_shared(741205)")
+        rows,missing = collect(conn,cfg,args.experiment_id,seeds)
+        intervals,sensitivity = summarize(rows)
+        complete = not missing and seeds==list(DEFAULT_SEEDS)
+        report = {"experiment_id":args.experiment_id,"label":"[Simulated]","complete":complete,
+                  "expected_seeds":list(DEFAULT_SEEDS),"requested_seeds":seeds,"missing_cells":missing,
+                  "settings":{k:asdict(v) for k,v in SWEEPS.items()},"seed_summaries":rows,
+                  "missing_metric_counts":{k:20-v["n_valid"] for k,v in intervals.items()},
+                  "intervals":intervals,"sensitivity_report":sensitivity}
+        if rows:
+            for seed in seeds:
+                entries = [r for r in rows if r["seed"]==seed]
+                if entries:
+                    await service.owner.artifact_put_json(datapack="ops",filename=f"seed-{seed}.json",
+                        payload={"experiment_id":args.experiment_id,"seed":seed,"summaries":entries})
+            for filename,content in (("evaluation.json",report),("sensitivity_report.json",sensitivity)):
+                receipt = await service.owner.artifact_put_json(datapack="ops",filename=filename,payload=content)
+                print(json.dumps({"file":filename,"digest":receipt.local_sha256,"key":receipt.remote_content_hash}))
+        if args.out:
+            Path(args.out).write_text(json.dumps(report,indent=2),encoding="utf-8")
+        print(json.dumps({"complete":complete,"missing_cells":missing}))
+        return 0 if complete else 2
+
+
+if __name__=="__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--experiment-id",default="exp-p0")
+    parser.add_argument("--seeds",default="")
+    parser.add_argument("--out")
+    parser.add_argument("--confirm-live",action="store_true")
+    parser.add_argument("--advance",action="store_true",help="Seed and advance scenarios up to human gates")
+    parser.add_argument("--cell",choices=[*SWEEPS,"baseline"])
+    raise SystemExit(asyncio.run(_main(parser.parse_args())))

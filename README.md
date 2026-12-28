@@ -4,7 +4,7 @@ ContextCon Challenge 04 · Agentic Marketing
 
 Quiet Hours coordinates four marketing agents competing for a customer's weekly attention budget. A fifth agent studies treatment outcomes and proposes lessons for human review. Deterministic services select at most one marketing message per customer per cycle, recheck policy before simulated delivery and trace each decision.
 
-**Implementation status.** The Python backend, domain contracts, Meko Cloud MCP adapter, AMP PostgreSQL router, deterministic services, five-agent workflows, simulation/bootstrap engine, CLI scripts, and Next.js + shadcn/ui frontend (`/`, `/docs`, `/tool`) are built and locally verified. Live Meko Cloud MCP checks (`SPK-01..SPK-10`), AMP provisioning, model discovery, seeding, and the 20-seed evaluation await explicit operator confirmation.
+**Implementation status.** Campaign execution is wired for synthetic Meko integration testing. See the [audit and verification report](docs/BUILD_AUDIT.md) for limits and required deployment steps.
 
 ## Meko Cloud is required
 
@@ -19,12 +19,13 @@ Read [AGENTS.md](AGENTS.md) for implementation order and acceptance tests. Keep 
 | `uv sync --extra dev` | Install and lock Python 3.12+ dependencies |
 | `uv run python -m unittest discover -v` | Run static scaffold and contract checks |
 | `uv run pytest -v` | Run all local unit, adapter, simulation, and API tests |
-| `uv run python scripts/day0_spike.py` | Dry-run readiness diagnostics (no live calls) |
-| `uv run python scripts/seed_environment.py` | Dry-run seed diagnostics (no live calls) |
-| `uv run python scripts/evaluate.py` | Dry-run 20-seed quota preflight (no live calls) |
+| `uv run python -m scripts.day0_spike` | Dry-run readiness diagnostics (no live calls) |
+| `uv run python -m scripts.seed_environment` | Dry-run seed diagnostics (no live calls) |
+| `uv run python -m scripts.evaluate` | Preview the 200-scenario evaluation matrix without live calls |
+| `uv run python -m scripts.reconcile` | No writes by default. See the [recovery drill](docs/BUILD_AUDIT.md#recovery-drill) for verified dispositions |
 | `uv run uvicorn src.api.main:app --host 127.0.0.1 --port 8000` | Start FastAPI backend |
 | `cd ui && npm install && npm run typecheck && npm run build` | Build Next.js + shadcn/ui frontend (`/`, `/docs`, `/tool`) |
-| `cd ui && npm run start -- --port 3000` | Serve built frontend with server-side proxy to API |
+| `cd ui && npm run start` | Serve built frontend with server-side proxy to API |
 
 Live execution requires `--confirm-live` on the CLI scripts and passing `SPK-01..SPK-10` on Meko Cloud. See [database setup](docs/TDD.md) for SQL role and schema routing.
 

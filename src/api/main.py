@@ -1,7 +1,11 @@
 """Quiet Hours FastAPI backend (127.0.0.1:8000) implementing /api/v1 contract."""
 from __future__ import annotations
 
+import asyncio
 import hmac
+from src.services.recovery import PendingWrite
+from src.services.campaign import Campaign
+from src.services.pipeline import forget_across_scenarios
 import json
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
@@ -13,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import REPO_ROOT, Settings
 from src.db import AmpDatabaseRouter, OwnershipError, RunNotFoundError
+from src.domain.canonical import sha256_canonical
 from src.domain.contracts import ContractValidationError, validate_placeholders
 from src.domain.models import DEFAULT_K_THRESHOLD, RejectionReason, utc_now
 from src.domain.redaction import redact_mapping
@@ -20,7 +25,6 @@ from src.services import (
     ConflictError,
     IdempotencyGuard,
     LessonTransitionError,
-    apply_forget_tx,
     apply_lesson_review_tx,
     apply_revocation_tx,
     get_rolling_budget_remaining,
@@ -46,6 +50,7 @@ class CreateRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     experiment_id: str = Field(min_length=1, max_length=100)
     seed: int = Field(ge=1, le=2_147_483_647)
+    sweep: str = "nominal"
 
 
 class ReviewLessonRequest(BaseModel):
@@ -152,7 +157,51 @@ def create_app(
             )
         return idempotency_key.strip()
 
+    def _bind_request(conn, actor, stage, key, payload):
+        digest = sha256_canonical([actor,stage,key])
+        request = sha256_canonical(payload)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(digest,))
+        conn.execute("INSERT INTO qh_control.request_keys VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                     (digest,request))
+        existing = conn.execute("SELECT request_digest FROM qh_control.request_keys WHERE key_digest=%s",
+                                (digest,)).fetchone()
+        if existing["request_digest"] != request:
+            raise ConflictError("Idempotency-Key reused with different inputs")
+
+    def _campaign(stage, arg, idem_key=None):
+        try:
+            if idem_key:
+                with router.connection("app_rw") as conn:
+                    payload = arg.model_dump(mode="json") if stage=="create" else {"run_id":arg.run_id}
+                    _bind_request(conn,cfg.qh_owner_subject,stage,idem_key,payload)
+            service = Campaign(cfg, router)
+            async def invoke():
+                await service.verify()
+                if stage == "history":
+                    return await service.history(arg)
+                if stage == "create":
+                    return await service.create(arg.experiment_id, arg.seed, sweep=arg.sweep)
+                return await service.execute(arg, stage)
+            return asyncio.run(invoke())
+        except PendingWrite as exc:
+            raise HTTPException(409, detail=f"Reconcile pending operation {exc}") from exc
+        except ConflictError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, detail="Invalid campaign data or insufficient distinct segment copy") from exc
+        except Exception as exc:
+            raise HTTPException(503, detail=f"Campaign stage unavailable ({type(exc).__name__})") from exc
+
+    def _refresh_checks():
+        if verified_checks is None and not cfg.validate_cloud_mode():
+            try:
+                checks_state.update(asyncio.run(Campaign(cfg,router).verify()))
+            except Exception:
+                checks_state.clear()
+
     def _require_cloud_ready() -> None:
+        if not checks_state:
+            _refresh_checks()
         issues = cfg.validate_cloud_mode()
         if issues:
             raise HTTPException(
@@ -184,6 +233,7 @@ def create_app(
 
     @app.get("/api/v1/health")
     def health(actor: str = Depends(_require_operator)) -> JSONResponse:
+        _refresh_checks()
         diag = cfg.diagnostics_summary()
         missing_checks = [cid for cid in _REQUIRED_CHECKS if not checks_state.get(cid, False)]
         diag["operator_subject"] = actor
@@ -208,6 +258,11 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
         return redact_mapping(dict(row))
 
+    @app.get("/api/v1/runs/{run_id}/history")
+    def history(run_id: str, actor: str = Depends(_require_operator)):
+        _require_cloud_ready()
+        return _campaign("history",_resolve_route_or_raise(run_id,actor))
+
     @app.get("/api/v1/runs/{run_id}/bids")
     def get_run_bids(run_id: str, actor: str = Depends(_require_operator)) -> dict[str, Any]:
         _require_cloud_ready()
@@ -216,7 +271,7 @@ def create_app(
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT bid_id, run_id, agent_id, offer_type, channel, cadence,
+                    SELECT bid_id, run_id, segment, subject, body, applied_lessons, agent_id, offer_type, channel, cadence,
                            expected_value, attention_cost, score, claims, category,
                            status, loss_reason, competing_bid_id, created_at
                     FROM campaign_bids WHERE run_id = %s ORDER BY bid_id
@@ -275,8 +330,8 @@ def create_app(
                            k_threshold, confidence, source_artifact_hashes, ruled_out,
                            created_by_agent, promoted_ref, rejection_reason,
                            created_at, demoted_at, demote_reason
-                    FROM learning_candidates ORDER BY lesson_id
-                    """
+                    FROM learning_candidates WHERE source_run_id=%s ORDER BY (status='proposed') DESC, lesson_id
+                    """, (run_id,)
                 )
                 lessons = [dict(r) for r in cur.fetchall()]
                 cur.execute("SELECT lesson_id FROM active_lessons ORDER BY lesson_id")
@@ -291,12 +346,20 @@ def create_app(
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM run_metrics WHERE run_id = %s", (run_id,))
                 row = cur.fetchone()
+                cur.execute("SELECT details FROM run_events WHERE run_id=%s AND kind='COMPARISON' ORDER BY event_id DESC LIMIT 1",(run_id,))
+                comparison = cur.fetchone()
+                cur.execute("SELECT details FROM run_events WHERE run_id=%s AND kind='GOVERNANCE_PAIR'",(run_id,))
+                governance = cur.fetchone()
+                if row and governance:
+                    row["governance"] = governance["details"]
+        if row and comparison:
+            row.update(comparison["details"])
         if row is None:
             return {"run_id": run_id, "status": "Not measured", "label": "[Simulated]"}
         return {**dict(row), "label": "[Simulated]"}
 
     @app.get("/api/v1/events")
-    async def stream_events(
+    def stream_events(
         run_id: str = Query(min_length=1),
         last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
         actor: str = Depends(_require_operator),
@@ -312,7 +375,7 @@ def create_app(
                         """
                         SELECT event_id, run_id, kind, details, occurred_at
                         FROM run_events
-                        WHERE run_id = %s AND event_id > %s
+                        WHERE run_id = %s AND kind NOT IN ('IDEMPOTENCY_RECORD','COUNTERFACTUAL','ARM_MEASUREMENT') AND event_id > %s
                         ORDER BY event_id ASC
                         LIMIT 200
                         """,
@@ -338,10 +401,7 @@ def create_app(
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
         _require_cloud_ready()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Live run creation awaits operator-approved Meko Cloud connection and scenario bootstrap.",
-        )
+        return _campaign("create", body, idem_key)
 
     @app.post("/api/v1/runs/{run_id}/plan")
     def plan_run(
@@ -350,8 +410,7 @@ def create_app(
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
         _require_cloud_ready()
-        _resolve_route_or_raise(run_id, actor)
-        raise HTTPException(status_code=503, detail="Live planning requires active Meko Cloud MCP session.")
+        return _campaign("plan", _resolve_route_or_raise(run_id, actor), idem_key)
 
     @app.post("/api/v1/runs/{run_id}/dispatch")
     def dispatch_run(
@@ -360,8 +419,7 @@ def create_app(
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
         _require_cloud_ready()
-        _resolve_route_or_raise(run_id, actor)
-        raise HTTPException(status_code=503, detail="Live dispatch requires locked Meko plan artifact and AMP writer.")
+        return _campaign("dispatch", _resolve_route_or_raise(run_id, actor), idem_key)
 
     @app.post("/api/v1/runs/{run_id}/analyze")
     def analyze_run(
@@ -370,8 +428,7 @@ def create_app(
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
         _require_cloud_ready()
-        _resolve_route_or_raise(run_id, actor)
-        raise HTTPException(status_code=503, detail="Live analysis requires treatment outcomes in AMP and model access.")
+        return _campaign("analyze", _resolve_route_or_raise(run_id, actor), idem_key)
 
     @app.post("/api/v1/runs/{run_id}/compare")
     def compare_run(
@@ -380,17 +437,7 @@ def create_app(
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
         _require_cloud_ready()
-        route = _resolve_route_or_raise(run_id, actor)
-        with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT count(*) AS cnt FROM learning_candidates WHERE status = 'proposed'")
-                pending = int(cur.fetchone()["cnt"])
-        if pending > 0:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Compare requires all proposed lessons to be reviewed ({pending} pending)",
-            )
-        raise HTTPException(status_code=503, detail="Live compare requires active Meko Cloud child run creation.")
+        return _campaign("compare", _resolve_route_or_raise(run_id, actor), idem_key)
 
     @app.post("/api/v1/lessons/{lesson_id}/review")
     def review_lesson(
@@ -403,6 +450,10 @@ def create_app(
         route = _resolve_route_or_raise(body.run_id, actor)
         try:
             with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                conn.execute("SELECT pg_advisory_xact_lock_shared(741205)")
+                if conn.execute("SELECT 1 FROM qh_control.invalidated WHERE scenario_key=%s",
+                                (route.scenario_key,)).fetchone():
+                    raise ConflictError("Invalidated scenario")
                 replayed, prev, op_key = IdempotencyGuard.claim_or_replay(
                     conn,
                     run_id=body.run_id,
@@ -446,6 +497,10 @@ def create_app(
         route = _resolve_route_or_raise(body.run_id, actor)
         try:
             with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                conn.execute("SELECT pg_advisory_xact_lock_shared(741205)")
+                if conn.execute("SELECT 1 FROM qh_control.invalidated WHERE scenario_key=%s",
+                                (route.scenario_key,)).fetchone():
+                    raise ConflictError("Invalidated scenario")
                 replayed, prev, op_key = IdempotencyGuard.claim_or_replay(
                     conn,
                     run_id=body.run_id,
@@ -481,44 +536,17 @@ def create_app(
         actor: str = Depends(_require_operator),
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
-        _require_cloud_ready()
-        if not body.run_id:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="run_id is required to route the scoped AMP scenario",
-            )
-        route = _resolve_route_or_raise(body.run_id, actor)
+        if not cfg.holdout_hmac_secret:
+            raise HTTPException(503,detail="Missing private removal key")
         try:
-            with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
-                replayed, prev, op_key = IdempotencyGuard.claim_or_replay(
-                    conn,
-                    run_id=body.run_id,
-                    endpoint="forget",
-                    idempotency_key=idem_key,
-                    request_payload=body.model_dump(mode="json"),
-                )
-                if replayed and prev is not None:
-                    return prev
-                result = apply_forget_tx(
-                    conn,
-                    run_id=body.run_id,
-                    customer_id=body.customer_id,
-                    reason=body.reason,
-                    actor=actor,
-                    hmac_secret=cfg.holdout_hmac_secret,
-                )
-                IdempotencyGuard.save_result(
-                    conn,
-                    run_id=body.run_id,
-                    endpoint="forget",
-                    idempotency_key=idem_key,
-                    request_payload=body.model_dump(mode="json"),
-                    result_payload=result,
-                    op_key=op_key,
-                )
-                return result
+            with router.connection("app_rw") as conn:
+                _bind_request(conn,actor,"forget",idem_key,body.model_dump(mode="json"))
+                return forget_across_scenarios(conn,customer_id=body.customer_id,
+                    actor=actor,hmac_secret=cfg.holdout_hmac_secret)
         except ConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(409,detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503,detail="AMP removal was not confirmed") from exc
 
     @app.post("/api/v1/checks")
     def run_single_check(
@@ -527,6 +555,7 @@ def create_app(
         idem_key: str = Depends(_require_idempotency_key),
     ) -> dict[str, Any]:
         # Never synthesize a success result; live checks execute only via confirmed Day-0 script.
+        _refresh_checks()
         passed = checks_state.get(body.spike_id)
         if passed is None:
             raise HTTPException(

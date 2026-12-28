@@ -48,6 +48,10 @@ type HealthState = {
 };
 
 type BidRow = {
+  segment: string;
+  subject: string;
+  body: string;
+  applied_lessons: string[];
   bid_id: string;
   agent_id: string;
   offer_type: string;
@@ -206,7 +210,45 @@ export function ToolConsole() {
     void refreshHealth();
   }, [refreshHealth]);
 
-  const mutationsEnabled = Boolean(health?.deployment_ready) && !readOnlyReplay;
+  const [history, setHistory] = useState("");
+  const [outcome, setOutcome] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  const [experiment, setExperiment] = useState("exp-p0");
+  const [seed, setSeed] = useState("101");
+  const [lesson, setLesson] = useState<{lesson_id:string; status:string; support_count:number; rule:object; ruled_out:string; source_artifact_hashes:string[]} | null>(null);
+  const [comparison, setComparison] = useState<{governance?:Record<string,number|string>;children?:Record<string,string>;rates?:Record<string,Record<string,number>>;applied?:number;changed?:number;status?:string} | null>(null);
+  const mutationsEnabled = Boolean(health?.deployment_ready) && !readOnlyReplay && !busy;
+  const runPath = "runs/" + encodeURIComponent(runId.trim());
+  const canReview = mutationsEnabled && lesson?.status === "proposed";
+
+  async function request(path:string, payload?:object) {
+    if (payload && !mutationsEnabled) return;
+    setBusy(true);
+    setActionMsg("Working…");
+    try {
+      const res = await fetch("/api/proxy/" + path, payload ? {
+        method:"POST", headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
+        body:JSON.stringify(payload)
+      } : {cache:"no-store"});
+      const result = await res.json();
+      if (!res.ok) throw new Error(JSON.stringify(result.detail ?? result));
+      if (path.endsWith("/history")) setHistory(JSON.stringify(result,null,2));
+      if (path === "runs") { setHistory(""); setOutcome(""); setRunId(result.run_id); setBids([]); setLesson(null); setComparison(null); }
+      if (path.endsWith("/dispatch")) setOutcome(
+        String(result.dispatched)+" simulated deliveries · "+Object.entries(result.segments ?? {}).map(([name,n])=>name+" "+n).join(" · ")
+      );
+      if (path.endsWith("/plan") || path.endsWith("/dispatch")) await loadRunBids();
+      if (path.endsWith("/metrics") || path.endsWith("/compare")) setComparison(result);
+      if (path.endsWith("/lessons")) setLesson(result.lessons[0] ?? null);
+      if (path.endsWith("/analyze") || path.endsWith("/review") || path === "revoke") {
+        const next = await fetch("/api/proxy/"+runPath+"/lessons",{cache:"no-store"});
+        if (next.ok) setLesson((await next.json()).lessons[0] ?? null);
+      }
+      if (path === "forget") { setBids([]); setLesson(null); setComparison(null); }
+      setActionMsg(path+" completed"+(path==="forget" ? " · "+result.affected_scenarios+" scenarios invalidated" : "")+(result.run_id ? " · "+result.run_id : ""));
+    } catch(error) { setActionMsg(String(error)); }
+    finally { setBusy(false); }
+  }
 
   async function loadRunBids() {
     if (!runId.trim()) return;
@@ -349,6 +391,17 @@ export function ToolConsole() {
       ) : null}
 
       {/* Six-tab operational console */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Input aria-label="Experiment" className="w-44" value={experiment} onChange={e=>setExperiment(e.target.value)}/>
+        <Input aria-label="Seed" type="number" className="w-24" value={seed} onChange={e=>setSeed(e.target.value)}/>
+        <Button disabled={!mutationsEnabled} onClick={()=>void request("runs",{experiment_id:experiment,seed:Number(seed)})}>Open seeded campaign</Button>
+        <span className="font-mono text-xs">{busy ? "Processing…" : runId}</span>
+      </div>
+      {readOnlyReplay && <div className="space-y-3">
+        <Button disabled={!runId || busy} onClick={()=>void request(runPath+"/history")}>Verify and inspect Meko history</Button>
+        {history && <pre className="max-h-96 overflow-auto rounded border p-3 text-xs">{history}</pre>}
+      </div>}
+      {outcome && <p className="text-sm" role="status">{outcome}</p>}
       <Tabs defaultValue="arbitration" className="w-full">
         <TabsList className="w-full justify-start">
           <TabsTrigger value="arbitration">1. Arbitration Board</TabsTrigger>
@@ -378,7 +431,7 @@ export function ToolConsole() {
                   <Input
                     id="run-id-input"
                     value={runId}
-                    onChange={(e) => setRunId(e.target.value)}
+                    onChange={(e) => {setRunId(e.target.value);setHistory("");setOutcome("");setLesson(null);setComparison(null);setBids([])}}
                     placeholder="e.g. run-exp-101-c1"
                     className="w-60"
                   />
@@ -386,10 +439,10 @@ export function ToolConsole() {
                 <Button variant="outline" size="sm" onClick={() => void loadRunBids()} disabled={!runId.trim()}>
                   Load Bids
                 </Button>
-                <Button size="sm" disabled={!mutationsEnabled}>
+                <Button size="sm" disabled={!mutationsEnabled || !runId} onClick={()=>void request(runPath+"/plan",{})}>
                   Execute Plan
                 </Button>
-                <Button size="sm" variant="secondary" disabled={!mutationsEnabled}>
+                <Button size="sm" variant="secondary" disabled={!mutationsEnabled || !runId} onClick={()=>void request(runPath+"/dispatch",{})}>
                   Dispatch Winners
                 </Button>
               </div>
@@ -405,7 +458,7 @@ export function ToolConsole() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Bid ID</TableHead>
+                    <TableHead>Segment / bid</TableHead>
                     <TableHead>Agent</TableHead>
                     <TableHead>Channel</TableHead>
                     <TableHead>Expected Value</TableHead>
@@ -425,7 +478,7 @@ export function ToolConsole() {
                   ) : (
                     bids.map((b) => (
                       <TableRow key={b.bid_id}>
-                        <TableCell className="font-mono">{b.bid_id.slice(0, 14)}</TableCell>
+                        <TableCell className="font-mono">{b.segment}<br/>{b.bid_id.slice(0, 14)}</TableCell>
                         <TableCell>{b.agent_id}</TableCell>
                         <TableCell>{b.channel}</TableCell>
                         <TableCell>{b.expected_value}</TableCell>
@@ -457,6 +510,9 @@ export function ToolConsole() {
               {selectedBid ? (
                 <div className="space-y-3 text-xs">
                   <div className="font-mono text-muted-foreground">{selectedBid.bid_id}</div>
+                  <strong>{selectedBid.segment} · {selectedBid.channel}</strong>
+                  <p>{selectedBid.subject}</p><p>{selectedBid.body}</p>
+                  <p>Lessons applied — {selectedBid.applied_lessons.join(", ") || "None"}</p>
                   <div>
                     <Badge variant={badgeVariantForStatus(selectedBid.status)}>
                       {selectedBid.status ?? "PENDING"}
@@ -539,15 +595,9 @@ export function ToolConsole() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <pre className="overflow-x-auto rounded-lg bg-zinc-950 p-4 font-mono text-[11px] leading-5 text-zinc-100">
-{`SELECT run_id, plan_tier, tenure_band,
-       channel, agent_id,
-       count(*) AS sample_size,
-       sum(converted::int) AS conversions
-FROM treatment_analysis
-GROUP BY 1, 2, 3, 4, 5
-HAVING count(*) >= 5;`}
-              </pre>
+              <Button disabled={!mutationsEnabled || !runId} onClick={()=>void request(runPath+"/analyze",{})}>Analyze outcomes</Button>
+              <Button variant="outline" disabled={!runId || busy} onClick={()=>void request(runPath+"/lessons")}>Load lesson</Button>
+              <pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(lesson,null,2)}</pre>
             </CardContent>
           </Card>
 
@@ -555,7 +605,7 @@ HAVING count(*) >= 5;`}
             <CardHeader>
               <CardTitle>Human Promotion Gate</CardTitle>
               <CardDescription>
-                Approve (support_count &ge; 5) or reject using exactly one structured reason code.
+                Approval authorizes promotion of the displayed rule into team-visible Meko knowledge during comparison. This moves the rule out of private memory.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -580,15 +630,15 @@ HAVING count(*) >= 5;`}
                 ))}
               </div>
               <div className="flex gap-2">
-                <Button size="sm" disabled={!mutationsEnabled}>
+                <Button size="sm" disabled={!canReview} onClick={()=>void request("lessons/"+lesson?.lesson_id+"/review",{run_id:runId,decision:"approve"})}>
                   Approve &amp; Queue Promotion
                 </Button>
-                <Button size="sm" variant="destructive" disabled={!mutationsEnabled}>
+                <Button size="sm" variant="destructive" disabled={!canReview} onClick={()=>void request("lessons/"+lesson?.lesson_id+"/review",{run_id:runId,decision:"reject",rejection_reason:selectedRejection})}>
                   Reject ({selectedRejection})
                 </Button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                No pending lesson candidates loaded yet. Controls enable when Meko Cloud readiness passes.
+                {lesson?.status ?? "Load the first cycle lesson to review it."}
               </p>
             </CardContent>
           </Card>
@@ -596,69 +646,24 @@ HAVING count(*) >= 5;`}
 
         {/* Tab 4: Two-Column Evaluation Board */}
         <TabsContent value="eval">
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <CardTitle>Two-Column Evaluation Board</CardTitle>
-                  <CardDescription>
-                    500 customers (450 treatment / 50 sealed holdout) · 20 seeds (101–120) · 1,000-resample percentile bootstrap.
-                  </CardDescription>
-                </div>
-                <Badge variant="warning">[Simulated]</Badge>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Metric</TableHead>
-                    <TableHead>Cycle 1 Baseline</TableHead>
-                    <TableHead>Cycle 2: Memory-OFF</TableHead>
-                    <TableHead>Cycle 2: Memory-ON</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow>
-                    <TableCell className="font-medium">E1 Learning Lift (Primary · Treatment)</TableCell>
-                    <TableCell className="font-mono text-muted-foreground">Reference</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E1_OFF&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E1_ON&gt;</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">E2 Campaign Net Lift (Treat − Holdout)</TableCell>
-                    <TableCell className="font-mono text-muted-foreground">—</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E2_OFF&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E2_ON&gt;</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">E3 Ungrounded Claim Leak Rate</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_BASE_LEAK&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_GOV_OFF&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_GOV_ON&gt;</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">E3 PII Canary Leak Rate</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_BASE_PII&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_PII_OFF&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_PII_ON&gt;</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">E3 Prompt Token Overhead Ratio</TableCell>
-                    <TableCell className="font-mono">1.00× (ref)</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_TOK_OFF&gt;</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E3_TOK_ON&gt;</TableCell>
-                  </TableRow>
-                  <TableRow>
-                    <TableCell className="font-medium">E4 False-Lesson Poisoning Rate</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E4_BASE&gt;</TableCell>
-                    <TableCell className="font-mono">N/A (OFF)</TableCell>
-                    <TableCell className="font-mono">&lt;MEASURED: E4_GOV&gt;</TableCell>
-                  </TableRow>
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+          <Card><CardHeader><CardTitle>Cycle 2 · Simulated outcomes</CardTitle></CardHeader>
+          <CardContent className="space-y-4">
+            <Button disabled={!mutationsEnabled || !runId} onClick={()=>void request(runPath+"/compare",{})}>Run both arms</Button>
+            <Button variant="outline" disabled={!runId || busy} onClick={()=>void request(runPath+"/metrics")}>Load results</Button>
+            {comparison?.rates ? <>
+              {comparison.governance && <Table><TableHeader><TableRow><TableHead>Governance measure</TableHead><TableHead>Value</TableHead></TableRow></TableHeader>
+                <TableBody>{Object.entries(comparison.governance).map(([name,value])=>
+                  <TableRow key={name}><TableCell>{name.replaceAll("_"," ")}</TableCell>
+                    <TableCell>{typeof value==="number" ? value.toFixed(4) : value}</TableCell></TableRow>)}</TableBody></Table>}
+              <p>{comparison.applied} bids applied a lesson · {comparison.changed} changed channel or decision compared with OFF.</p>
+              <div className="grid gap-3 md:grid-cols-2">{["off","on"].map(arm=><div className="rounded border p-4" key={arm}>
+                <strong>Memory {arm.toUpperCase()}</strong>
+                <p>Treatment { (100*comparison.rates![arm].treatment).toFixed(2)}%</p>
+                <p>Holdout { (100*comparison.rates![arm].holdout).toFixed(2)}%</p>
+                <code className="break-all">{comparison.children?.[arm]}</code>
+              </div>)}</div>
+            </> : <p>{comparison?.status ?? "Review Cycle 1 and run the comparison to see results."}</p>}
+          </CardContent></Card>
         </TabsContent>
 
         {/* Tab 5: Governance Proof Console */}
@@ -792,7 +797,7 @@ HAVING count(*) >= 5;`}
                 <Label htmlFor="rev-reason">Reason</Label>
                 <Input id="rev-reason" value={revokeReason} onChange={(e) => setRevokeReason(e.target.value)} placeholder="upstream_correction" />
               </div>
-              <Button variant="destructive" size="sm" disabled={!mutationsEnabled}>
+              <Button variant="destructive" size="sm" disabled={!mutationsEnabled || !runId} onClick={()=>void request("revoke",{run_id:runId,source_hash:revokeHash,reason:revokeReason})}>
                 Revoke Source Hash
               </Button>
             </CardContent>
@@ -802,7 +807,7 @@ HAVING count(*) >= 5;`}
             <CardHeader>
               <CardTitle>Customer Forget</CardTitle>
               <CardDescription>
-                Removes personal records from AMP, prunes support sets, writes opaque tombstone, and demotes lessons below k=5.
+                Removes the customer across all AMP scenarios, prunes support sets, writes opaque tombstone, and demotes lessons below k=5.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -814,7 +819,7 @@ HAVING count(*) >= 5;`}
                 <Label htmlFor="forget-reason">Reason</Label>
                 <Input id="forget-reason" value={forgetReason} onChange={(e) => setForgetReason(e.target.value)} placeholder="operator_request" />
               </div>
-              <Button variant="destructive" size="sm" disabled={!mutationsEnabled}>
+              <Button variant="destructive" size="sm" disabled={!mutationsEnabled || !runId} onClick={()=>{if(window.confirm("Remove this customer from every seed, baseline and sweep? This invalidates all affected campaigns.")) void request("forget",{run_id:runId,customer_id:forgetId,reason:forgetReason})}}>
                 Execute Forget
               </Button>
               <p className="text-[11px] text-muted-foreground">

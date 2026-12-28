@@ -133,10 +133,13 @@ def generate_synthetic_population(
     n_customers: int = TOTAL_CUSTOMERS,
     holdout_size: int = HOLDOUT_COUNT,
     reference_now: datetime | None = None,
+    excluded_ids: frozenset[str] = frozenset(),
 ) -> tuple[list[SyntheticCustomerBundle], list[dict[str, Any]], frozenset[str]]:
     """Generate 500 synthetic customers (450 treatment / 50 holdout) per AGENTS.md & TDD §5."""
     now = reference_now or datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-    customer_ids = [f"C-{i:03d}" for i in range(1, n_customers + 1)]
+    customer_ids = [f"C-{i:03d}" for i in range(1,1000) if f"C-{i:03d}" not in excluded_ids][:n_customers]
+    if len(customer_ids) != n_customers:
+        raise ValueError("Insufficient unused synthetic IDs")
     holdout_ids, split_map = assign_holdout(
         experiment_id, seed, customer_ids, hmac_secret, holdout_size=holdout_size
     )
@@ -146,7 +149,8 @@ def generate_synthetic_population(
     poisoned_assigned = False
     p0_mid = (params.p0_low + params.p0_high) / 2.0
 
-    for idx, cid in enumerate(customer_ids, start=1):
+    for cid in customer_ids:
+        idx = int(cid[2:])
         tier = _pick(PLAN_TIERS, uniform_draw(seed, cid, "plan_tier"))
         tenure_days = 1 + min(int(uniform_draw(seed, cid, "tenure_days") * 180), 179)
         onboarding_pct = min(int(uniform_draw(seed, cid, "onboarding_pct") * 101), 100)

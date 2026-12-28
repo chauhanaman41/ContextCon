@@ -84,6 +84,8 @@ class StatelessModelClient:
         choices = data.get("choices") or []
         content = str(choices[0]["message"]["content"]) if choices else ""
         usage = data.get("usage") or {}
+        if self._http_post_fn is None and not {"prompt_tokens","completion_tokens"} <= usage.keys():
+            raise RuntimeError("Missing inference usage receipt")
         in_tok = int(usage.get("prompt_tokens", 0))
         out_tok = int(usage.get("completion_tokens", 0))
         self._cache[prompt_hash] = (content, in_tok, out_tok)

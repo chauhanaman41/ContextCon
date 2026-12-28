@@ -74,10 +74,10 @@ class IdempotencyGuard:
                 """
                 SELECT operation_key, details FROM run_events
                 WHERE run_id = %s AND kind = 'IDEMPOTENCY_RECORD'
-                  AND details->>'idempotency_key' = %s
+                  AND details->>'idempotency_key' = %s AND details->>'endpoint' = %s
                 ORDER BY event_id DESC LIMIT 1
                 """,
-                (run_id, idempotency_key),
+                (run_id, idempotency_key, endpoint),
             )
             row = cur.fetchone()
             if row is not None:
@@ -327,9 +327,13 @@ def apply_forget_tx(
             )
 
         # Delete customer rows (ON DELETE CASCADE removes budgets, tickets, bids, dispatch, outcomes, events)
-        cur.execute("DELETE FROM customers_pii WHERE customer_id = %s", (customer_id,))
-        deleted_count = cur.rowcount
+        cur.execute("SELECT 1 FROM customers WHERE customer_id=%s FOR UPDATE", (customer_id,))
+        deleted_count = int(cur.fetchone() is not None)
+        cur.execute("SELECT forget_profile(%s)", (customer_id,))
+        cur.execute("DELETE FROM run_metrics")
 
+        if not run_id:
+            return {"deleted_customer_rows": deleted_count, "lesson_changes": lesson_changes}
         # Write opaque audit receipt (no customer_id or PII)
         cur.execute(
             """
@@ -359,6 +363,40 @@ def apply_forget_tx(
     }
 
 
+def forget_across_scenarios(conn, *, customer_id, actor, hmac_secret):
+    """Single-tenant erasure. One transaction covers all seeds, sweep and baseline stores."""
+    from src.domain.canonical import schema_names_for_scenario
+    tombstone = forget_tombstone(customer_id,hmac_secret)
+    if not conn.execute("SELECT pg_try_advisory_xact_lock(741205) AS locked").fetchone()["locked"]:
+        raise ConflictError("A campaign or seed is active. Retry deletion after it completes.")
+    previous = conn.execute("""SELECT affected_scenarios,deleted_count FROM qh_control.forget_receipts
+                              WHERE tombstone=%s""",(tombstone,)).fetchone()
+    if previous:
+        return dict(previous)
+    if conn.execute("SELECT 1 FROM qh_control.runs WHERE owner_subject<>%s LIMIT 1",(actor,)).fetchone():
+        raise ConflictError("Cross-owner deletion requires a dedicated tenant operator")
+    affected = deleted = 0
+    scenarios = conn.execute("SELECT scenario_key FROM qh_control.scenarios ORDER BY scenario_key").fetchall()
+    for scenario in scenarios:
+        key = scenario["scenario_key"]
+        ops, _ = schema_names_for_scenario(key)
+        conn.execute(f'SET LOCAL search_path = "{ops}", pg_catalog')
+        if not conn.execute("SELECT 1 FROM customers WHERE customer_id=%s",(customer_id,)).fetchone():
+            continue
+        runs = conn.execute("SELECT run_id FROM campaign_runs ORDER BY cycle_number").fetchall()
+        result = apply_forget_tx(conn,run_id=runs[0]["run_id"] if runs else None,
+            customer_id=customer_id,actor=actor,reason="customer removal",hmac_secret=hmac_secret)
+        affected += 1
+        deleted += result["deleted_customer_rows"]
+        conn.execute("INSERT INTO qh_control.invalidated VALUES (%s,now()) ON CONFLICT DO NOTHING",(key,))
+        conn.execute("DELETE FROM run_artifacts")
+        conn.execute("DELETE FROM qh_control.write_journal WHERE receipt IS NOT NULL AND run_ref IN (SELECT run_id FROM campaign_runs)")
+        conn.execute("DELETE FROM run_events WHERE kind IN ('ARM_MEASUREMENT','GOVERNANCE_PAIR','COMPARISON','COMPARE_DONE','PLAN_DONE','ANALYZE_DONE','IDEMPOTENCY_RECORD')")
+    conn.execute("""INSERT INTO qh_control.forget_receipts(tombstone,actor,deleted_count,affected_scenarios)
+                    VALUES (%s,%s,%s,%s)""",(tombstone,actor,deleted,affected))
+    return {"affected_scenarios":affected,"deleted_count":deleted}
+
+
 def apply_lesson_review_tx(
     conn,
     *,
@@ -374,10 +412,10 @@ def apply_lesson_review_tx(
             """
             SELECT lesson_id, status, support_count, k_threshold, rule
             FROM learning_candidates
-            WHERE lesson_id = %s
+            WHERE lesson_id = %s AND source_run_id = %s
             FOR UPDATE
             """,
-            (lesson_id,),
+            (lesson_id, run_id),
         )
         row = cur.fetchone()
         if row is None:

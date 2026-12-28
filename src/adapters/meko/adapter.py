@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import httpx
 import hashlib
 import json
 import time
@@ -159,10 +160,12 @@ def _extract_error(result: ToolCallResult, extra_secrets: Sequence[str] = ()) ->
 
 
 def _is_access_denied(result: ToolCallResult) -> bool:
-    if result.status_code in (401, 403):
+    if result.status_code == 401:
+        return False
+    if result.status_code == 403:
         return True
     text = (result.raw_error_text or json.dumps(result.data, default=str)).lower()
-    return any(tok in text for tok in ("forbidden", "read_only_access", "permission", "unauthorized", "403", "access denied"))
+    return any(tok in text for tok in ("forbidden", "read_only_access", "permission denied", "403", "access denied"))
 
 
 def _is_quota_error(result: ToolCallResult) -> bool:
@@ -228,13 +231,16 @@ def filter_knowledge_hits(
             continue
         if policy.allowed_doc_ids and doc_id not in policy.allowed_doc_ids:
             continue
-        if policy.allowed_lesson_ids and lesson_id and lesson_id not in policy.allowed_lesson_ids:
+        if policy.allowed_lesson_ids and lesson_id not in policy.allowed_lesson_ids:
             continue
-        if policy.allowed_hashes and content_hash and content_hash not in policy.allowed_hashes:
+        if policy.allowed_hashes and not policy.allowed_hashes.intersection(
+            {content_hash, str(meta.get("sha256", ""))}
+        ) and not any(f"[ARTIFACT:{digest}]" in str(hit.get("text") or hit.get("content") or "")
+                      for digest in policy.allowed_hashes):
             continue
-        if policy.allowed_scopes and scope and scope not in policy.allowed_scopes:
+        if policy.allowed_scopes and scope not in policy.allowed_scopes:
             continue
-        if policy.required_run_lineage and lineage and lineage != policy.required_run_lineage:
+        if policy.required_run_lineage and lineage != policy.required_run_lineage:
             continue
         accepted.append(dict(hit))
     return accepted
@@ -386,12 +392,25 @@ class OwnerMekoAdapter:
             {
                 "datapack_id": dp_id,
                 "filename": filename,
-                "content_type": content_type,
-                "content_sha256": sha256_hex(encoded),
-                "size_bytes": len(encoded),
+                "content_head_base64": base64.b64encode(encoded[:3072]).decode("ascii"),
+                "content_hash": sha256_hex(encoded),
+                "size": len(encoded),
             },
         )
-        return {"document": redact_mapping(res.data, self._secrets), "sha256": sha256_hex(encoded)}
+        if res.data.get("already_uploaded") is True:
+            return {"document_id": res.data.get("document_id"), "sha256": sha256_hex(encoded)}
+        url = res.data.get("upload_url") or res.data.get("presigned_url") or res.data.get("url")
+        if not url or not str(url).startswith("https://"):
+            raise MekoError("Missing HTTPS knowledge upload URL")
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+            fields = res.data.get("fields") or res.data.get("upload_fields")
+            if fields:
+                response = await client.post(url, data=fields, files={"file": (filename, encoded, content_type)})
+            else:
+                response = await client.post(url, content=encoded, headers={"Content-Type": content_type})
+            if not response.is_success:
+                raise MekoError(f"Knowledge upload failed ({response.status_code})")
+        return {"document_id": res.data.get("document_id"), "sha256": sha256_hex(encoded)}
 
     async def conversation_create(self, *, title: str, metadata: Mapping[str, Any]) -> str:
         dp_id = self.datapack_id("ops")
@@ -415,8 +434,8 @@ class OwnerMekoAdapter:
             {
                 "datapack_id": dp_id,
                 "conversation_id": conversation_id,
-                "role": role,
-                "content": redact_text(redacted_summary, self._secrets),
+                "input": role,
+                "output": redact_text(redacted_summary, self._secrets),
                 "metadata": redact_mapping(dict(metadata), self._secrets),
             },
         )
@@ -427,7 +446,7 @@ class OwnerMekoAdapter:
         res = await _call_read_with_retry(
             self._transport,
             "conversation_get",
-            {"datapack_id": dp_id, "conversation_id": conversation_id},
+            {"datapack_id": dp_id, "conversation_id": conversation_id, "include_messages": True},
             extra_secrets=self._secrets,
         )
         return redact_mapping(res.data, self._secrets)
@@ -444,11 +463,13 @@ class OwnerMekoAdapter:
             "memory_add",
             {
                 "datapack_id": dp_id,
-                "content": redact_text(index_entry, self._secrets),
+                "text": redact_text(index_entry, self._secrets),
                 "metadata": redact_mapping(dict(metadata), self._secrets),
             },
         )
-        memory_id = str(added.data.get("memory_id") or added.data.get("id") or "")
+        entries = added.data.get("results") or added.data.get("memories") or []
+        first = entries[0] if len(entries) == 1 and isinstance(entries[0],dict) else {}
+        memory_id = str(added.data.get("memory_id") or added.data.get("id") or first.get("id") or first.get("memory_id") or "")
         if not memory_id:
             raise MekoError("memory_add did not return a memory_id")
         promoted = await self._write_once(
@@ -479,7 +500,8 @@ class OwnerMekoAdapter:
                 "model": model_id,
                 "input_tokens": int(input_tokens),
                 "output_tokens": int(output_tokens),
-                "metadata": redact_mapping(dict(metadata), self._secrets),
+                "total_tokens": int(input_tokens + output_tokens),
+                "name": str(metadata.get("agent_id", "quiet_hours")),
             },
         )
         return redact_mapping(res.data, self._secrets)
@@ -490,10 +512,10 @@ class OwnerMekoAdapter:
         res = await _call_read_with_retry(
             self._transport,
             "knowledgebase_search",
-            {"datapack_id": dp_id, "query": query, "top_k": int(top_k)},
+            {"datapack_id": dp_id, "query": query, "limit": int(top_k)},
             extra_secrets=self._secrets,
         )
-        results = res.data.get("results") or res.data.get("hits") or []
+        results = res.data.get("results") or res.data.get("hits") or res.data.get("documents") or []
         return list(results)
 
     async def context_search_probe(self, *, datapack: str, query: str) -> ToolCallResult:
@@ -553,6 +575,14 @@ class RestrictedMekoAdapter:
         }
         self._raw_datapack_id = settings.meko_raw_datapack_id
 
+    async def list_tools(self):
+        return await self._transport.list_tools()
+
+    async def raw_artifact_denied(self, key):
+        result = await self._transport.call_tool("artifact_get", {
+            "datapack_id": self._raw_datapack_id, "content_hash":key})
+        return result.is_error and _is_access_denied(result)
+
     def _resolve_allowed_datapack(self, datapack: str) -> str:
         if datapack == "raw" or datapack == self._raw_datapack_id:
             raise MekoAccessDeniedError("Restricted adapter is forbidden from raw-tickets-dp")
@@ -606,10 +636,10 @@ class RestrictedMekoAdapter:
         res = await _call_read_with_retry(
             self._transport,
             "knowledgebase_search",
-            {"datapack_id": dp_id, "query": query, "top_k": int(top_k)},
+            {"datapack_id": dp_id, "query": query, "limit": int(top_k)},
             extra_secrets=self._secrets,
         )
-        hits = res.data.get("results") or res.data.get("hits") or []
+        hits = res.data.get("results") or res.data.get("hits") or res.data.get("documents") or []
         return filter_knowledge_hits(hits, policy)
 
     # Explicitly reject forbidden write/raw operations on restricted adapter

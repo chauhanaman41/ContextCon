@@ -52,10 +52,9 @@ def apply_registry_sql(admin_conn: psycopg.Connection) -> None:
         cur.execute(
             "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'qh_control'"
         )
-        if cur.fetchone() is not None:
-            return
-    raw = (DB_DIR / "registry.sql").read_text(encoding="utf-8")
-    admin_conn.execute(raw)
+        if cur.fetchone() is None:
+            admin_conn.execute((DB_DIR / "registry.sql").read_text(encoding="utf-8"))
+    admin_conn.execute((DB_DIR / "control_extensions.sql").read_text(encoding="utf-8"))
     admin_conn.commit()
 
 
@@ -63,25 +62,37 @@ def apply_scenario_migration(
     admin_conn: psycopg.Connection,
     ops_schema: str,
     truth_schema: str,
+    *, atomic_seed: bool = False,
 ) -> None:
     """Apply db/migrations/001_core.sql for one fresh scenario schema pair."""
     raw = (DB_DIR / "migrations" / "001_core.sql").read_text(encoding="utf-8")
     rendered = render_migration_sql(raw, ops_schema, truth_schema)
-    admin_conn.execute(rendered)
-    admin_conn.commit()
+    if atomic_seed:
+        admin_conn.execute(rendered.strip().replace("BEGIN;", "", 1).removesuffix("COMMIT;"))
+    else:
+        admin_conn.execute(rendered)
+        admin_conn.commit()
 
 
 def run_access_checks(
     admin_conn: psycopg.Connection,
     ops_schema: str,
     truth_schema: str,
+    *, atomic_seed: bool = False,
 ) -> dict[str, object]:
     """Execute db/tests/access.sql and return explicit pass confirmation."""
     raw = (DB_DIR / "tests" / "access.sql").read_text(encoding="utf-8")
     rendered = render_migration_sql(raw, ops_schema, truth_schema)
+    if atomic_seed:
+        rendered = rendered.replace("BEGIN;", "SAVEPOINT access_probe;", 1).replace(
+            "ROLLBACK;", "ROLLBACK TO SAVEPOINT access_probe;")
     with admin_conn.cursor() as cur:
         cur.execute(rendered)
+        while cur.nextset():
+            pass
         result = cur.fetchone()
+        if not result or "access checks passed" not in str(result):
+            raise RuntimeError("Access check failed")
     return {"passed": bool(result and "access checks passed" in str(result[0])), "ops": ops_schema, "truth": truth_schema}
 
 
@@ -211,7 +222,7 @@ class AmpDatabaseRouter:
                     """
                     SELECT run_id, scenario_key, owner_subject, manifest_digest
                     FROM qh_control.runs
-                    WHERE run_id = %s
+                    WHERE run_id = %s AND scenario_key NOT IN (SELECT scenario_key FROM qh_control.invalidated)
                     """,
                     (run_id,),
                 )

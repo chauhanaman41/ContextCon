@@ -6,6 +6,8 @@ export const dynamic = "force-dynamic";
 const API_BASE = process.env.QH_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
 
 export async function GET(request: NextRequest) {
+  const origin = new URL(process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000");
+  if (request.headers.get("host") !== origin.host) return new Response(null, {status:403});
   const token = process.env.QH_OPERATOR_TOKEN;
   if (!token) {
     return new Response(

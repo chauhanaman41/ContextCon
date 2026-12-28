@@ -33,6 +33,11 @@ async def _main(args: argparse.Namespace) -> int:
         )
         return 0
 
+    issues = [i for i in settings.validate_cloud_mode() if not i.startswith("MEKO_DEPLOYMENT_SHA256")]
+    if issues or not args.init_amp_probe or not settings.amp_admin_dsn:
+        print(json.dumps({"status":"blocked","issues":issues,
+                          "requires":"--init-amp-probe and a dedicated AMP_ADMIN_DSN"}))
+        return 1
     owner_transport = StreamableHttpMekoTransport(settings.meko_api_url, settings.meko_owner_api_key)
     agents_transport = StreamableHttpMekoTransport(settings.meko_api_url, settings.meko_agents_api_key)
     owner = OwnerMekoAdapter(owner_transport, settings)
@@ -53,8 +58,9 @@ async def _main(args: argparse.Namespace) -> int:
             "amp_writer_host": settings.meko_amp_writer_host,
             "amp_writer_port": settings.meko_amp_writer_port,
             "model_id": settings.model_id,
-            "schema_revision": "001_core",
+            "schema_revision": "003_experiments",
             "quota_caps": owner.quota.snapshot(),
+            "checks": report["checks"],
             "checks_sha256": sha256_canonical(report["checks"]),
         }
         receipt = await owner.artifact_put_json(

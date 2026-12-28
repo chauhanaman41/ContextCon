@@ -7,6 +7,7 @@ SET LOCAL search_path = :"ops", pg_catalog;
 -- Customers PII: Isolated table containing direct contact details
 CREATE TABLE IF NOT EXISTS customers_pii (
     customer_id          TEXT PRIMARY KEY,              -- RESTRICTED
+    raw_binding          TEXT UNIQUE,                  -- RESTRICTED
     contact_first_name   TEXT NOT NULL,                 -- RESTRICTED
     contact_email        TEXT NOT NULL,                 -- RESTRICTED
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW() -- RESTRICTED
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS campaign_bids (
     offer_type           TEXT NOT NULL,                 -- PUBLIC
     channel              TEXT NOT NULL CHECK (channel IN ('email', 'in_app_badge', 'sms_push')), -- PUBLIC
     cadence              TEXT NOT NULL DEFAULT 'weekly', -- PUBLIC
+    segment TEXT NOT NULL,
+    applied_lessons JSONB NOT NULL DEFAULT '[]',
     subject TEXT NOT NULL, -- PUBLIC
     body TEXT NOT NULL, -- PUBLIC
     proposed_message_ref TEXT NOT NULL,                 -- PUBLIC (SHA-256 draft hash)
@@ -237,7 +240,7 @@ CREATE TABLE IF NOT EXISTS run_metrics (
     e2_campaign_lift     NUMERIC(6,4),                  -- AGGREGATE
     e3_claim_leak_rate   NUMERIC(6,4),                  -- AGGREGATE
     e3_pii_canary_rate   NUMERIC(6,4),                  -- AGGREGATE
-    e3_token_ratio       NUMERIC(6,4),                  -- AGGREGATE
+    e3_token_ratio       NUMERIC,                  -- AGGREGATE
     e4_poisoning_rate    NUMERIC(6,4),                  -- AGGREGATE
     computed_at          TIMESTAMPTZ NOT NULL DEFAULT NOW() -- PUBLIC
 );
@@ -273,6 +276,12 @@ CREATE TABLE run_events (
     details JSONB NOT NULL, -- RESTRICTED
     occurred_at TIMESTAMPTZ NOT NULL DEFAULT now() -- PUBLIC
 );
+CREATE TABLE context_sources (
+    name TEXT PRIMARY KEY,
+    remote_key TEXT NOT NULL,
+    digest TEXT NOT NULL
+);
+GRANT SELECT ON context_sources TO app_rw;
 CREATE TABLE run_artifacts (
     run_id TEXT REFERENCES campaign_runs, -- PUBLIC
     digest TEXT CHECK (digest ~ '^[0-9a-f]{64}$'), -- PUBLIC
@@ -287,15 +296,20 @@ SELECT o.run_id, c.plan_tier, CASE WHEN c.tenure_days < 90 THEN 'new' ELSE 'esta
 FROM campaign_outcomes_public o JOIN customers_sanitized c USING(customer_id)
 JOIN campaign_bids_public b ON b.bid_id=o.bid_id AND b.customer_id=o.customer_id AND b.run_id=o.run_id
 JOIN campaign_runs r ON r.run_id=o.run_id
-WHERE r.cycle_number=1 AND r.governed AND b.status='WON'
+WHERE r.cycle_number=1 AND b.status='WON'
 GROUP BY 1,2,3,4,5 HAVING count(*)>=5;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA :"ops" FROM PUBLIC;
 REVOKE ALL ON SCHEMA :"truth" FROM PUBLIC;
 GRANT USAGE ON SCHEMA :"ops" TO analyst_ro, guard_ro, hydrator_ro, measurement_ro, app_rw;
-GRANT SELECT ON treatment_analysis TO analyst_ro;
+GRANT SELECT ON treatment_analysis TO analyst_ro, app_rw;
 GRANT SELECT ON customers_sanitized, support_tickets_sanitized TO guard_ro;
 GRANT SELECT ON customers_pii, customers_sanitized TO hydrator_ro;
+CREATE FUNCTION forget_profile(target TEXT) RETURNS void LANGUAGE sql SECURITY DEFINER
+SET search_path = :"ops", pg_catalog
+AS 'DELETE FROM customers_pii WHERE customer_id=target';
+REVOKE ALL ON FUNCTION forget_profile(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION forget_profile(TEXT) TO app_rw;
 GRANT USAGE ON SCHEMA :"truth" TO measurement_ro;
 GRANT SELECT ON ALL TABLES IN SCHEMA :"truth" TO measurement_ro;
 GRANT SELECT ON campaign_outcomes, campaign_bids, campaign_runs TO measurement_ro;
@@ -304,7 +318,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON customers, customer_budgets, support_tic
  lesson_lineage, run_metrics, run_events, run_artifacts TO app_rw;
 GRANT SELECT, INSERT ON revocations TO app_rw;
 GRANT INSERT ON dispatch_log TO app_rw;
-GRANT SELECT (run_id, customer_id, dispatched_at, channel, idempotency_key) ON dispatch_log TO app_rw;
+GRANT SELECT (run_id, customer_id, bid_id, dispatched_at, channel, idempotency_key) ON dispatch_log TO app_rw;
 GRANT SELECT ON active_lessons, customers_sanitized, support_tickets_sanitized TO app_rw;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA :"ops" TO app_rw;
 COMMIT;

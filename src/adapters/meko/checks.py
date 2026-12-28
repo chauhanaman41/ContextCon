@@ -21,7 +21,7 @@ from src.db.routing import (
     register_scenario,
     run_access_checks,
 )
-from src.domain.canonical import sha256_canonical
+from src.domain.canonical import sha256_canonical, scenario_key_for, schema_names_for_scenario
 from src.domain.contracts import format_index_entry
 from src.domain.models import utc_now
 
@@ -29,6 +29,7 @@ REQUIRED_MCP_TOOLS: tuple[str, ...] = (
     "artifact_put",
     "artifact_get",
     "knowledgebase_search",
+    "knowledgebase_upload_document",
     "memory_add",
     "memory_promote",
     "conversation_create",
@@ -66,6 +67,8 @@ async def run_day0_checks(
         owner_tools = await owner.list_tools()
         tool_names = sorted({str(t.get("name", "")) for t in owner_tools})
         missing = [t for t in REQUIRED_MCP_TOOLS if t not in tool_names]
+        viewer_tools = {t["name"] for t in await restricted.list_tools()}
+        missing.extend(sorted({"artifact_get","context_search","knowledgebase_search"} - viewer_tools))
         schema_hash = sha256_canonical(owner_tools)
         results.append(
             SpikeCheckResult(
@@ -89,7 +92,9 @@ async def run_day0_checks(
         owner_bytes = await owner.artifact_get_bytes(datapack="raw", remote_key=raw_receipt.remote_content_hash)
         owner_ok = hashlib.sha256(owner_bytes).hexdigest() == raw_receipt.local_sha256
         denial = await restricted.probe_raw_denial_live(query=probe_token)
-        passed = bool(owner_ok and denial["denied"] and not denial["inconclusive"])
+        denial.pop("redacted_response",None)
+        denied_hash = await restricted.raw_artifact_denied(raw_receipt.remote_content_hash)
+        passed = bool(owner_ok and denied_hash and denial["denied"] and not denial["inconclusive"])
         results.append(
             SpikeCheckResult(
                 "SPK-02",
@@ -253,7 +258,7 @@ async def run_day0_checks(
                 role: db_router.ping_role(role)
                 for role in ("app_rw", "analyst_ro", "guard_ro", "hydrator_ro", "measurement_ro")
             }
-            all_ok = all(p["ok"] for p in pings.values())
+            all_ok = bool(allow_schema_probe and settings.amp_admin_dsn) and all(p["ok"] for p in pings.values())
             sql_check: dict[str, Any] = {"pings": pings}
             if all_ok and allow_schema_probe and settings.amp_admin_dsn:
                 import psycopg
@@ -261,15 +266,11 @@ async def run_day0_checks(
                 with psycopg.connect(settings.amp_admin_dsn) as admin_conn:
                     apply_roles_sql(admin_conn)
                     apply_registry_sql(admin_conn)
-                    _key, ops, truth = register_scenario(
-                        admin_conn,
-                        experiment_id=f"spk-{probe_token}",
-                        seed=101,
-                        sweep="spike",
-                        governed=True,
-                    )
-                    apply_scenario_migration(admin_conn, ops, truth)
-                    sql_check["access_sql"] = run_access_checks(admin_conn, ops, truth)
+                    experiment = f"spk-{probe_token}"
+                    ops,truth = schema_names_for_scenario(scenario_key_for(experiment,101,"spike",True))
+                    apply_scenario_migration(admin_conn,ops,truth,atomic_seed=True)
+                    sql_check["access_sql"] = run_access_checks(admin_conn,ops,truth,atomic_seed=True)
+                    register_scenario(admin_conn,experiment_id=experiment,seed=101,sweep="spike",governed=True)
                     all_ok = bool(sql_check["access_sql"]["passed"])
             results.append(
                 SpikeCheckResult(
@@ -307,7 +308,7 @@ async def run_day0_checks(
         results.append(
             SpikeCheckResult(
                 "SPK-09",
-                bool(fetched),
+                bool(usage) and probe_token in str(fetched),
                 "Probe conversation and usage receipt recovered via owner identity",
                 {"conversation_id": conv_id, "usage_recorded": bool(usage)},
             )
@@ -316,13 +317,20 @@ async def run_day0_checks(
         results.append(SpikeCheckResult("SPK-09", False, f"Recovery check failed: {type(exc).__name__}", {}))
 
     # SPK-10: Usage snapshot and quota tracking
+    completed = 0
+    try:
+        for _ in range(20):
+            await owner.knowledgebase_search(datapack="ops", query=probe_token)
+            completed += 1
+    except Exception:
+        pass
     snap = owner.quota.snapshot()
     results.append(
         SpikeCheckResult(
             "SPK-10",
-            True,
+            completed == 20,
             "Quota tracker active and Retry-After read retry policy enforced (max 3 retries)",
-            {"quota_snapshot": snap, "max_read_retries": 3},
+            {"completed_reads": completed, "quota_snapshot": snap, "max_read_retries": 3},
         )
     )
 

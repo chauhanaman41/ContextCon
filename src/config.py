@@ -54,19 +54,16 @@ def validate_amp_dsn(
             raise ConfigurationError(
                 f"{label} host mismatch: expected configured AMP writer host"
             )
-        if expected_port is not None and parsed.port and parsed.port != expected_port:
+        if expected_port is not None and (parsed.port or 5432) != expected_port:
             raise ConfigurationError(
                 f"{label} port mismatch: expected configured AMP writer port"
             )
         params = parse_qs(parsed.query)
         sslmode = (params.get("sslmode") or [""])[0].lower()
-        if sslmode in {"disable", "allow", "prefer"} or not sslmode:
-            raise ConfigurationError(
-                f"{label} must enforce TLS verification (sslmode=require/verify-ca/verify-full)"
-            )
-        if sslmode == "require" and "sslrootcert" not in params:
-            # Prefer verify-full/verify-ca; require still encrypts but allow with explicit check
-            pass
+        if sslmode != "verify-full" or len(params.get("sslmode", [])) != 1:
+            raise ConfigurationError(f"{label} requires sslmode=verify-full")
+        if {"host","hostaddr","port","service","dbname"} & params.keys():
+            raise ConfigurationError(f"{label} cannot override the registered endpoint")
 
 
 @dataclass(frozen=True)
@@ -94,6 +91,7 @@ class Settings:
     model_base_url: str
     model_id: str
     model_api_key: str = field(repr=False)
+    meko_manifest_key: str = ""
     allowed_origin: str = "http://localhost:3000"
 
     @classmethod
@@ -135,6 +133,7 @@ class Settings:
             meko_amp_database_id=get("MEKO_AMP_DATABASE_ID"),
             meko_amp_writer_host=get("MEKO_AMP_WRITER_HOST"),
             meko_amp_writer_port=port_val,
+            meko_manifest_key=get("MEKO_MANIFEST_KEY"),
             meko_deployment_sha256=get("MEKO_DEPLOYMENT_SHA256"),
             holdout_hmac_secret=get("HOLDOUT_HMAC_SECRET"),
             qh_operator_token=get("QH_OPERATOR_TOKEN"),
@@ -206,6 +205,7 @@ class Settings:
             issues.append("MEKO_DEPLOYMENT_SHA256 is not pinned")
         for label, dsn in (
             ("AMP_POSTGRES_DSN", self.amp_postgres_dsn),
+            *(([("AMP_ADMIN_DSN",self.amp_admin_dsn)]) if self.amp_admin_dsn else []),
             ("ANALYST_DSN", self.analyst_dsn),
             ("GUARD_DSN", self.guard_dsn),
             ("HYDRATOR_DSN", self.hydrator_dsn),
@@ -218,12 +218,18 @@ class Settings:
                     expected_port=self.meko_amp_writer_port,
                     label=label,
                 )
-            except ConfigurationError as exc:
+            except (ConfigurationError, ValueError) as exc:
                 issues.append(str(exc))
+        databases = {urlparse(dsn).path for dsn in (self.amp_postgres_dsn, self.guard_dsn,
+            self.analyst_dsn,self.hydrator_dsn,self.measurement_dsn,self.amp_admin_dsn) if dsn}
+        if len(databases) != 1 or databases & {"", "/"}:
+            issues.append("All AMP credentials must name the same database")
         if not self.holdout_hmac_secret or len(self.holdout_hmac_secret) < 16:
             issues.append("HOLDOUT_HMAC_SECRET must be set (>= 16 chars)")
         if not self.qh_operator_token or len(self.qh_operator_token) < 16:
             issues.append("QH_OPERATOR_TOKEN must be set (>= 16 chars)")
+        if self.model_base_url and urlparse(self.model_base_url).scheme != "https":
+            issues.append("MODEL_BASE_URL must use HTTPS")
         if not self.model_base_url or not self.model_id or not self.model_api_key:
             issues.append("MODEL_BASE_URL, MODEL_ID, and MODEL_API_KEY must all be configured")
         return issues

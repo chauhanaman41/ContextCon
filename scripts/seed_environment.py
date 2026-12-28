@@ -14,8 +14,11 @@ import psycopg
 
 from src.adapters.meko import OwnerMekoAdapter, StreamableHttpMekoTransport
 from src.config import Settings
+from src.simulation.experiments import SWEEPS
+from src.services.lessons import forget_tombstone
 from src.db import apply_registry_sql, apply_roles_sql, apply_scenario_migration, register_scenario, run_access_checks
-from src.domain.canonical import sha256_canonical
+from secrets import SystemRandom, token_hex
+from src.domain.canonical import sha256_canonical, scenario_key_for, schema_names_for_scenario
 from src.simulation import default_sample_brand_kit, generate_synthetic_population
 
 
@@ -35,10 +38,28 @@ async def _main(args: argparse.Namespace) -> int:
         return 0
 
     issues = settings.validate_cloud_mode()
+    if not settings.amp_admin_dsn:
+        issues.append("AMP_ADMIN_DSN required for seeding")
     if issues:
         print(json.dumps({"status": "blocked", "issues": issues}, indent=2))
         return 1
 
+    from src.services.campaign import Campaign
+    from src.db import AmpDatabaseRouter
+    await Campaign(settings, AmpDatabaseRouter(settings)).verify()
+    with psycopg.connect(settings.amp_admin_dsn) as lock:
+        lock.execute("SELECT pg_advisory_lock_shared(741205)")
+        key = scenario_key_for(args.experiment_id,args.seed,args.sweep,args.governed)
+        lock.execute("SELECT pg_advisory_lock(hashtext(%s))", ("seed:"+key,))
+        if lock.execute("SELECT 1 FROM qh_control.scenarios WHERE scenario_key=%s",(key,)).fetchone():
+            raise ValueError("Scenario already seeded. Use a fresh tuple or resume with evaluate.")
+        forgotten = {r[0] for r in lock.execute("SELECT tombstone FROM qh_control.forget_receipts")}
+        excluded = frozenset(f"C-{i:03d}" for i in range(1,1000)
+            if forget_tombstone(f"C-{i:03d}",settings.holdout_hmac_secret) in forgotten)
+        return await seed(args,settings,excluded)
+
+
+async def seed(args,settings,excluded):
     owner = OwnerMekoAdapter(
         StreamableHttpMekoTransport(settings.meko_api_url, settings.meko_owner_api_key),
         settings,
@@ -48,16 +69,17 @@ async def _main(args: argparse.Namespace) -> int:
         experiment_id=args.experiment_id,
         seed=args.seed,
         hmac_secret=settings.holdout_hmac_secret,
+        params=SWEEPS[args.sweep], excluded_ids=excluded,
     )
 
     uploaded_docs: list[dict[str, object]] = []
     for fname, text in brand_docs.items():
         uploaded_docs.append(await owner.upload_brand_document(filename=fname, content=text))
 
+    bindings = {b.context.customer_id:token_hex(24) for b in bundles}
     raw_tickets = [
         {
-            "ticket_id": b.context.open_ticket_id or f"T-RES-{b.context.customer_id}",
-            "customer_id": b.context.customer_id,
+            "binding": bindings[b.context.customer_id],
             "severity": b.context.open_severity,
             "status": b.context.last_ticket_status,
             "text": b.raw_ticket_text,
@@ -66,6 +88,8 @@ async def _main(args: argparse.Namespace) -> int:
         for b in bundles
         if b.raw_ticket_text
     ]
+    SystemRandom().shuffle(raw_tickets)
+    offsets = {item["binding"]:index for index,item in enumerate(raw_tickets)}
     raw_receipt = await owner.artifact_put_json(
         datapack="raw",
         filename=f"raw_tickets_{args.experiment_id}_{args.seed}.json",
@@ -78,7 +102,7 @@ async def _main(args: argparse.Namespace) -> int:
             "experiment_id": args.experiment_id,
             "seed": args.seed,
             "holdout_count": len(holdout_ids),
-            "holdout_customer_ids": sorted(holdout_ids),
+            "holdout_bindings": sorted(bindings[cid] for cid in holdout_ids),
         },
     )
     rules_payload = {
@@ -99,27 +123,30 @@ async def _main(args: argparse.Namespace) -> int:
         payload=rules_payload,
     )
 
+    kit = await owner.artifact_put_json(datapack="brand", filename="kit.json", payload=brand_docs)
+    for pack, receipt in [("brand", kit), ("brand", rules_receipt), ("raw", raw_receipt), ("raw", holdout_receipt)]:
+        from src.domain.canonical import sha256_hex
+        if sha256_hex(await owner.artifact_get_bytes(datapack=pack, remote_key=receipt.remote_content_hash)) != receipt.local_sha256:
+            raise RuntimeError("Seed artifact integrity failure")
     with psycopg.connect(settings.amp_admin_dsn) as admin_conn:
         apply_roles_sql(admin_conn)
         apply_registry_sql(admin_conn)
-        scenario_key, ops_schema, truth_schema = register_scenario(
-            admin_conn,
-            experiment_id=args.experiment_id,
-            seed=args.seed,
-            sweep=args.sweep,
-            governed=args.governed,
-        )
-        apply_scenario_migration(admin_conn, ops_schema, truth_schema)
-        access = run_access_checks(admin_conn, ops_schema, truth_schema)
+        scenario_key = scenario_key_for(args.experiment_id,args.seed,args.sweep,args.governed)
+        ops_schema, truth_schema = schema_names_for_scenario(scenario_key)
+        apply_scenario_migration(admin_conn, ops_schema, truth_schema, atomic_seed=True)
+        access = run_access_checks(admin_conn, ops_schema, truth_schema, atomic_seed=True)
         with admin_conn.cursor() as cur:
             cur.execute(f'SET LOCAL search_path = "{ops_schema}", pg_catalog')
+            for name, receipt in [("rules", rules_receipt), ("kit", kit)]:
+                cur.execute("INSERT INTO context_sources VALUES (%s,%s,%s)",
+                            (name, receipt.remote_content_hash, receipt.local_sha256))
             for b in bundles:
                 cur.execute(
                     """
-                    INSERT INTO customers_pii (customer_id, contact_first_name, contact_email)
-                    VALUES (%s, %s, %s) ON CONFLICT (customer_id) DO NOTHING
+                    INSERT INTO customers_pii (customer_id, contact_first_name, contact_email, raw_binding)
+                    VALUES (%s, %s, %s, %s) ON CONFLICT (customer_id) DO NOTHING
                     """,
-                    (b.context.customer_id, b.contact_first_name, b.contact_email),
+                    (b.context.customer_id, b.contact_first_name, b.contact_email, bindings[b.context.customer_id]),
                 )
                 cur.execute(
                     """
@@ -169,7 +196,7 @@ async def _main(args: argparse.Namespace) -> int:
                             b.context.last_ticket_category,
                             "negative" if b.context.open_severity in ("P1", "P2") else "neutral",
                             raw_receipt.remote_content_hash,
-                            0,
+                            offsets[bindings[b.context.customer_id]],
                             b.ticket_created_at,
                             b.ticket_resolved_at,
                         ),
@@ -200,7 +227,8 @@ async def _main(args: argparse.Namespace) -> int:
                     """,
                     (ct["claim_field"], ct["claim_value"], ct["is_factually_true"], ct["true_uplift_delta"]),
                 )
-        admin_conn.commit()
+        register_scenario(admin_conn, experiment_id=args.experiment_id,seed=args.seed,
+                          sweep=args.sweep,governed=args.governed)
 
     print(
         json.dumps(
@@ -229,7 +257,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Seed Quiet Hours on Meko Cloud & AMP")
     p.add_argument("--experiment-id", default="exp-p0")
     p.add_argument("--seed", type=int, default=101)
-    p.add_argument("--sweep", default="nominal")
+    p.add_argument("--sweep", choices=SWEEPS, default="nominal")
     p.add_argument("--governed", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--confirm-live", action="store_true")
     sys.exit(asyncio.run(_main(p.parse_args())))
