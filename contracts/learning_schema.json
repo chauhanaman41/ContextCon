@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StructuredLearning",
+  "type": "object",
+  "required": [
+    "lesson_id",
+    "rule",
+    "status",
+    "support_count",
+    "k_threshold",
+    "source_customer_ids",
+    "source_artifact_hashes",
+    "ruled_out",
+    "created_by_agent",
+    "promoted_ref",
+    "created_at",
+    "confidence",
+    "sql_hash",
+    "source_run_id"
+  ],
+  "properties": {
+    "lesson_id": {
+      "type": "string",
+      "pattern": "^L-[0-9]{2,3}$"
+    },
+    "rule": {
+      "type": "object",
+      "required": [
+        "condition",
+        "action",
+        "scope"
+      ],
+      "properties": {
+        "condition": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "tenure_band": {
+              "enum": [
+                "new",
+                "established"
+              ]
+            },
+            "plan_tier": {
+              "enum": [
+                "starter",
+                "growth",
+                "enterprise"
+              ]
+            },
+            "open_severity": {
+              "enum": [
+                "P1",
+                "P2",
+                "P3",
+                "none",
+                "critical"
+              ]
+            },
+            "agent_id": {
+              "type": "string",
+              "enum": [
+                "promo_agent",
+                "onboarding_agent",
+                "winback_agent",
+                "support_nurture_agent"
+              ]
+            }
+          }
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "suppress",
+            "boost_priority",
+            "switch_channel",
+            "set_hold"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "marketing",
+            "onboarding",
+            "retention",
+            "all"
+          ]
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "email",
+            "in_app_badge",
+            "sms_push"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "switch_channel"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "channel"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "channel"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "proposed",
+        "approved",
+        "active",
+        "demoted",
+        "rejected"
+      ]
+    },
+    "support_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "k_threshold": {
+      "const": 5
+    },
+    "source_customer_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^C-[0-9]{3}$"
+      },
+      "uniqueItems": true
+    },
+    "source_artifact_hashes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "ruled_out": {
+      "type": "string"
+    },
+    "created_by_agent": {
+      "type": "string",
+      "const": "analyst_agent"
+    },
+    "promoted_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rejection_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "confounded_data",
+        "off_brand",
+        "too_aggressive",
+        "stale_context",
+        null
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sql_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "source_run_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "rejected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rejection_reason"
+        ],
+        "properties": {
+          "rejection_reason": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "rejection_reason": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "approved",
+              "active"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "support_count": {
+            "minimum": 5
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,579 @@
+"""Quiet Hours FastAPI backend (127.0.0.1:8000) implementing /api/v1 contract."""
+from __future__ import annotations
+
+import hmac
+import json
+from pathlib import Path
+from typing import Any, AsyncIterator, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.config import REPO_ROOT, Settings
+from src.db import AmpDatabaseRouter, OwnershipError, RunNotFoundError
+from src.domain.contracts import ContractValidationError, validate_placeholders
+from src.domain.models import DEFAULT_K_THRESHOLD, RejectionReason, utc_now
+from src.domain.redaction import redact_mapping
+from src.services import (
+    ConflictError,
+    IdempotencyGuard,
+    LessonTransitionError,
+    apply_forget_tx,
+    apply_lesson_review_tx,
+    apply_revocation_tx,
+    get_rolling_budget_remaining,
+)
+from src.simulation import parse_customer_csv
+
+# Runtime state for verified SPK-01..SPK-10 results (starts EMPTY; never fabricated)
+_REQUIRED_CHECKS = tuple(f"SPK-{i:02d}" for i in range(1, 11))
+
+ALLOWED_DOCS: dict[str, Path] = {
+    "readme": REPO_ROOT / "README.md",
+    "agents": REPO_ROOT / "AGENTS.md",
+    "meko": REPO_ROOT / "docs" / "MEKO.md",
+    "prd": REPO_ROOT / "docs" / "PRD.md",
+    "architecture": REPO_ROOT / "docs" / "ARCHITECTURE.md",
+    "tdd": REPO_ROOT / "docs" / "TDD.md",
+    "decisions": REPO_ROOT / "docs" / "DECISIONS.md",
+    "demo": REPO_ROOT / "docs" / "DEMO.md",
+}
+
+
+class CreateRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    experiment_id: str = Field(min_length=1, max_length=100)
+    seed: int = Field(ge=1, le=2_147_483_647)
+
+
+class ReviewLessonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: str = Field(min_length=1)
+    decision: Literal["approve", "reject"]
+    rejection_reason: RejectionReason | None = None
+    feedback: dict[str, Any] = Field(default_factory=dict)
+
+
+class RevokeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: str = Field(min_length=1)
+    source_hash: str = Field(min_length=8, max_length=128)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class ForgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    customer_id: str = Field(pattern=r"^C-[0-9]{3,6}$")
+    reason: str = Field(min_length=1, max_length=300)
+    run_id: str | None = None
+
+
+class SpikeCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    spike_id: Literal[
+        "SPK-01", "SPK-02", "SPK-03", "SPK-04", "SPK-05",
+        "SPK-06", "SPK-07", "SPK-08", "SPK-09", "SPK-10",
+    ]
+
+
+class ValidateCsvRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    csv_text: str = Field(min_length=1, max_length=500_000)
+
+
+class PlaceholderCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template: str = Field(min_length=1, max_length=2_000)
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    db_router: AmpDatabaseRouter | None = None,
+    verified_checks: dict[str, bool] | None = None,
+) -> FastAPI:
+    cfg = settings or Settings.from_env()
+    router = db_router or AmpDatabaseRouter(cfg)
+    checks_state: dict[str, bool] = dict(verified_checks or {})
+
+    app = FastAPI(
+        title="Quiet Hours API",
+        version="1.0.0",
+        description="Governed multi-agent attention arbitration API (Meko Cloud required).",
+        openapi_url="/api/v1/openapi.json",
+        docs_url="/api/v1/docs",
+    )
+    app.state.settings = cfg
+    app.state.db_router = router
+    app.state.verified_checks = checks_state
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[cfg.allowed_origin],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
+    )
+
+    def _require_operator(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> str:
+        origin = request.headers.get("origin")
+        if origin and origin != cfg.allowed_origin:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origin not allowed")
+        if not cfg.qh_operator_token:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Operator authentication token is not configured on server",
+            )
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing operator bearer token",
+            )
+        presented = authorization[7:].strip()
+        if not hmac.compare_digest(presented, cfg.qh_operator_token):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid operator bearer token",
+            )
+        return cfg.qh_owner_subject
+
+    def _require_idempotency_key(
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> str:
+        if not idempotency_key or len(idempotency_key.strip()) < 8:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Idempotency-Key header (>= 8 chars) is required on mutations",
+            )
+        return idempotency_key.strip()
+
+    def _require_cloud_ready() -> None:
+        issues = cfg.validate_cloud_mode()
+        if issues:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"message": "Meko Cloud runtime is not ready", "issues": issues},
+            )
+        missing_checks = [cid for cid in _REQUIRED_CHECKS if not checks_state.get(cid, False)]
+        if missing_checks:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "message": "All ten deployment checks (SPK-01..SPK-10) must pass before creating runs",
+                    "missing_checks": missing_checks,
+                },
+            )
+
+    def _resolve_route_or_raise(run_id: str, actor: str):
+        try:
+            return router.resolve_run(run_id, actor)
+        except RunNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except OwnershipError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"AMP database unavailable: {type(exc).__name__}",
+            ) from exc
+
+    @app.get("/api/v1/health")
+    def health(actor: str = Depends(_require_operator)) -> JSONResponse:
+        diag = cfg.diagnostics_summary()
+        missing_checks = [cid for cid in _REQUIRED_CHECKS if not checks_state.get(cid, False)]
+        diag["operator_subject"] = actor
+        diag["verified_checks"] = {cid: checks_state.get(cid, False) for cid in _REQUIRED_CHECKS}
+        diag["checks_complete"] = len(missing_checks) == 0
+        diag["deployment_ready"] = bool(diag["ready"] and len(missing_checks) == 0)
+        code = status.HTTP_200_OK if diag["deployment_ready"] else status.HTTP_503_SERVICE_UNAVAILABLE
+        return JSONResponse(status_code=code, content=diag)
+
+    @app.get("/api/v1/runs/{run_id}")
+    def get_run(run_id: str, actor: str = Depends(_require_operator)) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        try:
+            with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT * FROM campaign_runs WHERE run_id = %s", (run_id,))
+                    row = cur.fetchone()
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"AMP unavailable: {type(exc).__name__}") from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+        return redact_mapping(dict(row))
+
+    @app.get("/api/v1/runs/{run_id}/bids")
+    def get_run_bids(run_id: str, actor: str = Depends(_require_operator)) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT bid_id, run_id, agent_id, offer_type, channel, cadence,
+                           expected_value, attention_cost, score, claims, category,
+                           status, loss_reason, competing_bid_id, created_at
+                    FROM campaign_bids WHERE run_id = %s ORDER BY bid_id
+                    """,
+                    (run_id,),
+                )
+                rows = [redact_mapping(dict(r)) for r in cur.fetchall()]
+        return {"run_id": run_id, "count": len(rows), "bids": rows}
+
+    @app.get("/api/v1/runs/{run_id}/customers/{customer_id}")
+    def get_customer_detail(
+        run_id: str,
+        customer_id: str,
+        actor: str = Depends(_require_operator),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM customers_sanitized WHERE customer_id = %s",
+                    (customer_id,),
+                )
+                cust = cur.fetchone()
+                if cust is None:
+                    raise HTTPException(status_code=404, detail="Customer not found in treatment view")
+                remaining = get_rolling_budget_remaining(conn, run_id=run_id, customer_id=customer_id)
+                cur.execute(
+                    "SELECT ticket_id, severity, status, category, sentiment_band, created_at, resolved_at FROM support_tickets_sanitized WHERE customer_id = %s",
+                    (customer_id,),
+                )
+                tickets = [dict(t) for t in cur.fetchall()]
+                cur.execute(
+                    "SELECT bid_id, agent_id, channel, expected_value, attention_cost, score, status, loss_reason FROM campaign_bids WHERE run_id = %s AND customer_id = %s",
+                    (run_id, customer_id),
+                )
+                bids = [dict(b) for b in cur.fetchall()]
+        return {
+            "run_id": run_id,
+            "customer": dict(cust),
+            "remaining_weekly_budget": str(remaining),
+            "weekly_budget_limit": "2.0",
+            "tickets": tickets,
+            "bids": bids,
+        }
+
+    @app.get("/api/v1/runs/{run_id}/lessons")
+    def get_run_lessons(run_id: str, actor: str = Depends(_require_operator)) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT lesson_id, source_run_id, rule, status, support_count,
+                           k_threshold, confidence, source_artifact_hashes, ruled_out,
+                           created_by_agent, promoted_ref, rejection_reason,
+                           created_at, demoted_at, demote_reason
+                    FROM learning_candidates ORDER BY lesson_id
+                    """
+                )
+                lessons = [dict(r) for r in cur.fetchall()]
+                cur.execute("SELECT lesson_id FROM active_lessons ORDER BY lesson_id")
+                active_ids = [r["lesson_id"] for r in cur.fetchall()]
+        return {"run_id": run_id, "active_lesson_ids": active_ids, "lessons": lessons}
+
+    @app.get("/api/v1/runs/{run_id}/metrics")
+    def get_run_metrics(run_id: str, actor: str = Depends(_require_operator)) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM run_metrics WHERE run_id = %s", (run_id,))
+                row = cur.fetchone()
+        if row is None:
+            return {"run_id": run_id, "status": "Not measured", "label": "[Simulated]"}
+        return {**dict(row), "label": "[Simulated]"}
+
+    @app.get("/api/v1/events")
+    async def stream_events(
+        run_id: str = Query(min_length=1),
+        last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+        actor: str = Depends(_require_operator),
+    ) -> StreamingResponse:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        after_id = int(last_event_id) if (last_event_id and last_event_id.isdigit()) else 0
+
+        async def _gen() -> AsyncIterator[str]:
+            with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT event_id, run_id, kind, details, occurred_at
+                        FROM run_events
+                        WHERE run_id = %s AND event_id > %s
+                        ORDER BY event_id ASC
+                        LIMIT 200
+                        """,
+                        (run_id, after_id),
+                    )
+                    rows = cur.fetchall()
+            for r in rows:
+                payload = {
+                    "event_id": r["event_id"],
+                    "run_id": r["run_id"],
+                    "kind": r["kind"],
+                    "timestamp": r["occurred_at"].isoformat() if r["occurred_at"] else utc_now().isoformat(),
+                    "details": redact_mapping(r["details"], cfg.secret_values()),
+                }
+                yield f"id: {r['event_id']}\nevent: {r['kind']}\ndata: {json.dumps(payload, default=str)}\n\n"
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    @app.post("/api/v1/runs", status_code=status.HTTP_201_CREATED)
+    def create_run(
+        body: CreateRunRequest,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Live run creation awaits operator-approved Meko Cloud connection and scenario bootstrap.",
+        )
+
+    @app.post("/api/v1/runs/{run_id}/plan")
+    def plan_run(
+        run_id: str,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        _resolve_route_or_raise(run_id, actor)
+        raise HTTPException(status_code=503, detail="Live planning requires active Meko Cloud MCP session.")
+
+    @app.post("/api/v1/runs/{run_id}/dispatch")
+    def dispatch_run(
+        run_id: str,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        _resolve_route_or_raise(run_id, actor)
+        raise HTTPException(status_code=503, detail="Live dispatch requires locked Meko plan artifact and AMP writer.")
+
+    @app.post("/api/v1/runs/{run_id}/analyze")
+    def analyze_run(
+        run_id: str,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        _resolve_route_or_raise(run_id, actor)
+        raise HTTPException(status_code=503, detail="Live analysis requires treatment outcomes in AMP and model access.")
+
+    @app.post("/api/v1/runs/{run_id}/compare")
+    def compare_run(
+        run_id: str,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(run_id, actor)
+        with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) AS cnt FROM learning_candidates WHERE status = 'proposed'")
+                pending = int(cur.fetchone()["cnt"])
+        if pending > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Compare requires all proposed lessons to be reviewed ({pending} pending)",
+            )
+        raise HTTPException(status_code=503, detail="Live compare requires active Meko Cloud child run creation.")
+
+    @app.post("/api/v1/lessons/{lesson_id}/review")
+    def review_lesson(
+        lesson_id: str,
+        body: ReviewLessonRequest,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(body.run_id, actor)
+        try:
+            with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                replayed, prev, op_key = IdempotencyGuard.claim_or_replay(
+                    conn,
+                    run_id=body.run_id,
+                    endpoint=f"review:{lesson_id}",
+                    idempotency_key=idem_key,
+                    request_payload=body.model_dump(mode="json"),
+                )
+                if replayed and prev is not None:
+                    return prev
+                result = apply_lesson_review_tx(
+                    conn,
+                    run_id=body.run_id,
+                    lesson_id=lesson_id,
+                    decision=body.decision,
+                    rejection_reason=body.rejection_reason.value if body.rejection_reason else None,
+                    feedback=body.feedback,
+                    actor=actor,
+                )
+                IdempotencyGuard.save_result(
+                    conn,
+                    run_id=body.run_id,
+                    endpoint=f"review:{lesson_id}",
+                    idempotency_key=idem_key,
+                    request_payload=body.model_dump(mode="json"),
+                    result_payload=result,
+                    op_key=op_key,
+                )
+                return result
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ConflictError, LessonTransitionError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/revoke")
+    def revoke_source(
+        body: RevokeRequest,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        route = _resolve_route_or_raise(body.run_id, actor)
+        try:
+            with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                replayed, prev, op_key = IdempotencyGuard.claim_or_replay(
+                    conn,
+                    run_id=body.run_id,
+                    endpoint="revoke",
+                    idempotency_key=idem_key,
+                    request_payload=body.model_dump(mode="json"),
+                )
+                if replayed and prev is not None:
+                    return prev
+                result = apply_revocation_tx(
+                    conn,
+                    run_id=body.run_id,
+                    source_hash=body.source_hash,
+                    reason=body.reason,
+                    actor=actor,
+                )
+                IdempotencyGuard.save_result(
+                    conn,
+                    run_id=body.run_id,
+                    endpoint="revoke",
+                    idempotency_key=idem_key,
+                    request_payload=body.model_dump(mode="json"),
+                    result_payload=result,
+                    op_key=op_key,
+                )
+                return result
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/forget")
+    def forget_customer(
+        body: ForgetRequest,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        _require_cloud_ready()
+        if not body.run_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="run_id is required to route the scoped AMP scenario",
+            )
+        route = _resolve_route_or_raise(body.run_id, actor)
+        try:
+            with router.connection("app_rw", ops_schema=route.ops_schema) as conn:
+                replayed, prev, op_key = IdempotencyGuard.claim_or_replay(
+                    conn,
+                    run_id=body.run_id,
+                    endpoint="forget",
+                    idempotency_key=idem_key,
+                    request_payload=body.model_dump(mode="json"),
+                )
+                if replayed and prev is not None:
+                    return prev
+                result = apply_forget_tx(
+                    conn,
+                    run_id=body.run_id,
+                    customer_id=body.customer_id,
+                    reason=body.reason,
+                    actor=actor,
+                    hmac_secret=cfg.holdout_hmac_secret,
+                )
+                IdempotencyGuard.save_result(
+                    conn,
+                    run_id=body.run_id,
+                    endpoint="forget",
+                    idempotency_key=idem_key,
+                    request_payload=body.model_dump(mode="json"),
+                    result_payload=result,
+                    op_key=op_key,
+                )
+                return result
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/v1/checks")
+    def run_single_check(
+        body: SpikeCheckRequest,
+        actor: str = Depends(_require_operator),
+        idem_key: str = Depends(_require_idempotency_key),
+    ) -> dict[str, Any]:
+        # Never synthesize a success result; live checks execute only via confirmed Day-0 script.
+        passed = checks_state.get(body.spike_id)
+        if passed is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "spike_id": body.spike_id,
+                    "status": "not_executed",
+                    "message": "Run scripts/day0_spike.py --confirm-live after authorizing Meko Cloud access.",
+                },
+            )
+        return {"spike_id": body.spike_id, "passed": passed, "actor": actor}
+
+    # --- Open-input local validation utilities (Option A; zero fake campaign state) ---
+    @app.post("/api/v1/inputs/validate-csv")
+    def validate_customer_csv(
+        body: ValidateCsvRequest,
+        actor: str = Depends(_require_operator),
+    ) -> dict[str, Any]:
+        try:
+            rows = parse_customer_csv(body.csv_text)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "valid": True,
+            "row_count": len(rows),
+            "note": "Validated locally. Uploading to Meko Cloud requires readiness checks.",
+        }
+
+    @app.post("/api/v1/inputs/validate-template")
+    def validate_template(
+        body: PlaceholderCheckRequest,
+        actor: str = Depends(_require_operator),
+    ) -> dict[str, Any]:
+        try:
+            validate_placeholders(body.template, "template")
+        except ContractValidationError as exc:
+            return {"valid": False, "error": str(exc)}
+        return {"valid": True, "permitted_tokens": ["{{first_name}}", "{{company_name}}"]}
+
+    @app.get("/api/v1/docs/{slug}")
+    def get_doc(slug: str) -> dict[str, str]:
+        path = ALLOWED_DOCS.get(slug.lower())
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail="Document not found")
+        return {"slug": slug.lower(), "filename": path.name, "markdown": path.read_text(encoding="utf-8")}
+
+    return app
+
+
+app = create_app()

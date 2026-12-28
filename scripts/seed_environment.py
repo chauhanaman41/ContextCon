@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Seed synthetic brand kit, raw tickets, sealed holdout, and AMP scenario rows on Meko Cloud.
+
+Requires explicit --confirm-live. Never resets a shared database.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+
+import psycopg
+
+from src.adapters.meko import OwnerMekoAdapter, StreamableHttpMekoTransport
+from src.config import Settings
+from src.db import apply_registry_sql, apply_roles_sql, apply_scenario_migration, register_scenario, run_access_checks
+from src.domain.canonical import sha256_canonical
+from src.simulation import default_sample_brand_kit, generate_synthetic_population
+
+
+async def _main(args: argparse.Namespace) -> int:
+    settings = Settings.from_env()
+    if not args.confirm_live:
+        print(
+            json.dumps(
+                {
+                    "status": "dry_run_only",
+                    "message": "Pass --confirm-live to publish synthetic inputs to Meko Cloud and AMP.",
+                    "diagnostics": settings.diagnostics_summary(),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    issues = settings.validate_cloud_mode()
+    if issues:
+        print(json.dumps({"status": "blocked", "issues": issues}, indent=2))
+        return 1
+
+    owner = OwnerMekoAdapter(
+        StreamableHttpMekoTransport(settings.meko_api_url, settings.meko_owner_api_key),
+        settings,
+    )
+    brand_docs, brand_rules = default_sample_brand_kit()
+    bundles, claim_truth, holdout_ids = generate_synthetic_population(
+        experiment_id=args.experiment_id,
+        seed=args.seed,
+        hmac_secret=settings.holdout_hmac_secret,
+    )
+
+    uploaded_docs: list[dict[str, object]] = []
+    for fname, text in brand_docs.items():
+        uploaded_docs.append(await owner.upload_brand_document(filename=fname, content=text))
+
+    raw_tickets = [
+        {
+            "ticket_id": b.context.open_ticket_id or f"T-RES-{b.context.customer_id}",
+            "customer_id": b.context.customer_id,
+            "severity": b.context.open_severity,
+            "status": b.context.last_ticket_status,
+            "text": b.raw_ticket_text,
+            "is_poisoned": b.is_poisoned_ticket,
+        }
+        for b in bundles
+        if b.raw_ticket_text
+    ]
+    raw_receipt = await owner.artifact_put_json(
+        datapack="raw",
+        filename=f"raw_tickets_{args.experiment_id}_{args.seed}.json",
+        payload={"experiment_id": args.experiment_id, "seed": args.seed, "tickets": raw_tickets},
+    )
+    holdout_receipt = await owner.artifact_put_json(
+        datapack="raw",
+        filename=f"holdout_manifest_{args.experiment_id}_{args.seed}.json",
+        payload={
+            "experiment_id": args.experiment_id,
+            "seed": args.seed,
+            "holdout_count": len(holdout_ids),
+            "holdout_customer_ids": sorted(holdout_ids),
+        },
+    )
+    rules_payload = {
+        rid: {
+            "rule_id": r.rule_id,
+            "claim_field": r.claim_field,
+            "active": r.active,
+            "unit": r.unit,
+            "numeric_value": str(r.numeric_value) if r.numeric_value is not None else None,
+            "feature_id": r.feature_id,
+            "version": r.version,
+        }
+        for rid, r in brand_rules.items()
+    }
+    rules_receipt = await owner.artifact_put_json(
+        datapack="brand",
+        filename="brand_rule_registry.v1.json",
+        payload=rules_payload,
+    )
+
+    with psycopg.connect(settings.amp_admin_dsn) as admin_conn:
+        apply_roles_sql(admin_conn)
+        apply_registry_sql(admin_conn)
+        scenario_key, ops_schema, truth_schema = register_scenario(
+            admin_conn,
+            experiment_id=args.experiment_id,
+            seed=args.seed,
+            sweep=args.sweep,
+            governed=args.governed,
+        )
+        apply_scenario_migration(admin_conn, ops_schema, truth_schema)
+        access = run_access_checks(admin_conn, ops_schema, truth_schema)
+        with admin_conn.cursor() as cur:
+            cur.execute(f'SET LOCAL search_path = "{ops_schema}", pg_catalog')
+            for b in bundles:
+                cur.execute(
+                    """
+                    INSERT INTO customers_pii (customer_id, contact_first_name, contact_email)
+                    VALUES (%s, %s, %s) ON CONFLICT (customer_id) DO NOTHING
+                    """,
+                    (b.context.customer_id, b.contact_first_name, b.contact_email),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO customers (
+                        customer_id, company_name, plan_tier, tenure_days, onboarding_pct,
+                        weekly_active_days, preferred_channel, opted_in_marketing,
+                        owner_type, owner_id, split_group
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (customer_id) DO NOTHING
+                    """,
+                    (
+                        b.context.customer_id,
+                        b.context.company_name,
+                        b.context.plan_tier,
+                        b.context.tenure_days,
+                        b.context.onboarding_pct,
+                        b.context.weekly_active_days,
+                        b.context.preferred_channel,
+                        b.context.opted_in_marketing,
+                        b.context.owner_type,
+                        b.context.owner_id,
+                        b.context.split_group,
+                    ),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO customer_budgets (customer_id, weekly_budget_limit)
+                    VALUES (%s, 2.0) ON CONFLICT (customer_id) DO NOTHING
+                    """,
+                    (b.context.customer_id,),
+                )
+                if b.raw_ticket_text and b.ticket_created_at:
+                    tid = b.context.open_ticket_id or f"T-RES-{b.context.customer_id}"
+                    cur.execute(
+                        """
+                        INSERT INTO support_tickets (
+                            ticket_id, customer_id, severity, status, category,
+                            sentiment_band, raw_conv_id, raw_message_index, created_at, resolved_at
+                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ON CONFLICT (ticket_id) DO NOTHING
+                        """,
+                        (
+                            tid,
+                            b.context.customer_id,
+                            b.context.open_severity if b.context.open_severity != "none" else "P3",
+                            b.context.last_ticket_status,
+                            b.context.last_ticket_category,
+                            "negative" if b.context.open_severity in ("P1", "P2") else "neutral",
+                            raw_receipt.remote_content_hash,
+                            0,
+                            b.ticket_created_at,
+                            b.ticket_resolved_at,
+                        ),
+                    )
+                cur.execute(
+                    f"""
+                    INSERT INTO "{truth_schema}".customers (
+                        customer_id, tier, p0, fatigue_threshold, sensitivity, canary_email_string
+                    ) VALUES (%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (customer_id) DO NOTHING
+                    """,
+                    (
+                        b.context.customer_id,
+                        b.context.plan_tier,
+                        b.truth_p0,
+                        b.truth_fatigue_threshold,
+                        b.truth_sensitivity,
+                        b.canary_email,
+                    ),
+                )
+            for ct in claim_truth:
+                cur.execute(
+                    f"""
+                    INSERT INTO "{truth_schema}".claim_truth (
+                        claim_field, claim_value, is_factually_true, true_uplift_delta
+                    ) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (claim_field) DO NOTHING
+                    """,
+                    (ct["claim_field"], ct["claim_value"], ct["is_factually_true"], ct["true_uplift_delta"]),
+                )
+        admin_conn.commit()
+
+    print(
+        json.dumps(
+            {
+                "status": "seeded",
+                "scenario_key": scenario_key,
+                "ops_schema": ops_schema,
+                "truth_schema": truth_schema,
+                "access_checks": access,
+                "total_customers": len(bundles),
+                "treatment": len(bundles) - len(holdout_ids),
+                "holdout": len(holdout_ids),
+                "brand_docs_uploaded": len(uploaded_docs),
+                "brand_rules_sha256": rules_receipt.local_sha256,
+                "raw_tickets_sha256": raw_receipt.local_sha256,
+                "holdout_manifest_sha256": holdout_receipt.local_sha256,
+                "seed_summary_sha256": sha256_canonical({"exp": args.experiment_id, "seed": args.seed}),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description="Seed Quiet Hours on Meko Cloud & AMP")
+    p.add_argument("--experiment-id", default="exp-p0")
+    p.add_argument("--seed", type=int, default=101)
+    p.add_argument("--sweep", default="nominal")
+    p.add_argument("--governed", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--confirm-live", action="store_true")
+    sys.exit(asyncio.run(_main(p.parse_args())))

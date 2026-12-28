@@ -1,0 +1,51 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 40 20% 98%;
+    --foreground: 222 25% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 25% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 25% 12%;
+    --primary: 158 58% 23%;
+    --primary-foreground: 0 0% 99%;
+    --secondary: 40 16% 94%;
+    --secondary-foreground: 222 25% 16%;
+    --muted: 40 14% 94%;
+    --muted-foreground: 220 10% 42%;
+    --accent: 156 32% 92%;
+    --accent-foreground: 158 58% 18%;
+    --destructive: 0 72% 45%;
+    --destructive-foreground: 0 0% 99%;
+    --border: 36 12% 87%;
+    --input: 36 12% 85%;
+    --ring: 158 58% 23%;
+    --radius: 0.625rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased selection:bg-accent selection:text-accent-foreground;
+  }
+}
+
+.doc-prose h1 { @apply text-3xl font-semibold tracking-tight mt-2 mb-4; }
+.doc-prose h2 { @apply text-xl font-semibold tracking-tight mt-8 mb-3 pb-2 border-b; }
+.doc-prose h3 { @apply text-base font-semibold mt-6 mb-2; }
+.doc-prose p { @apply text-sm leading-7 text-foreground/90 my-3; }
+.doc-prose ul { @apply list-disc pl-6 my-3 space-y-1 text-sm leading-6; }
+.doc-prose ol { @apply list-decimal pl-6 my-3 space-y-1 text-sm leading-6; }
+.doc-prose code { @apply rounded bg-muted px-1.5 py-0.5 font-mono text-xs; }
+.doc-prose pre { @apply rounded-lg bg-zinc-950 text-zinc-100 p-4 overflow-x-auto my-4 text-xs leading-6; }
+.doc-prose pre code { @apply bg-transparent p-0 text-inherit; }
+.doc-prose table { @apply w-full border-collapse my-4 text-xs; }
+.doc-prose th { @apply border bg-muted/70 px-3 py-2 text-left font-semibold; }
+.doc-prose td { @apply border px-3 py-2 align-top; }
+.doc-prose blockquote { @apply border-l-2 border-primary pl-4 italic text-muted-foreground my-4; }
+.doc-prose a { @apply text-primary underline underline-offset-4 hover:opacity-80; }
