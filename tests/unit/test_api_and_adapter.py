@@ -65,7 +65,7 @@ class TestMekoAdapterBoundaries:
             return ToolCallResult(name, {"content_base64": base64.b64encode(payload).decode("ascii")})
 
         settings = _fake_settings()
-        restricted = RestrictedMekoAdapter(_StubTransport(handler), settings)
+        restricted = RestrictedMekoAdapter(_StubTransport(handler), settings, conversation_id="conv-test")
 
         # Raw blocked before network call
         with pytest.raises(MekoAccessDeniedError):
@@ -109,6 +109,110 @@ class TestMekoAdapterBoundaries:
         ]
         res = filter_knowledge_hits(hits, ApprovedKnowledgeFilter(allowed_doc_ids=frozenset({"d1", "d2"})))
         assert [h["document_id"] for h in res] == ["d2"]
+
+    def test_knowledge_filter_handles_meko_v324_hit_shape(self):
+        digest_ok = "d" * 64
+        digest_demoted = "e" * 64
+        hits = [
+            {
+                "id": "m1",
+                "document_id": None,
+                "chunk_text": f"[TYPE:lesson_index] [ID:L-01] [STATUS:active] [ARTIFACT:{digest_ok}] :: Use email.",
+                "metadata_filters": {"status": "active", "sha256": digest_ok},
+                "distance": 0.1,
+                "match_type": "vector",
+                "rerank_score": 0.9,
+            },
+            {
+                "id": "m2",
+                "document_id": None,
+                "chunk_text": f"[TYPE:lesson_index] [ID:L-02] [STATUS:demoted] [ARTIFACT:{digest_demoted}] :: Demoted rule.",
+                "metadata_filters": "{}",
+            },
+            {
+                "id": "m3",
+                "document_id": None,
+                "chunk_text": f"[TYPE:lesson_index] [ID:L-03] [STATUS:active] [ARTIFACT:{digest_ok}] :: String meta.",
+                "metadata_filters": f'{{"status": "demoted", "sha256": "{digest_ok}"}}',
+            },
+        ]
+        res = filter_knowledge_hits(hits, ApprovedKnowledgeFilter(allowed_hashes=frozenset({digest_ok, digest_demoted})))
+        assert [h["id"] for h in res] == ["m1"]
+
+    def test_transport_error_detection_with_is_error_false(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from contextlib import asynccontextmanager
+        from src.adapters.meko.client import StreamableHttpMekoTransport
+
+        fake_session = SimpleNamespace(
+            call_tool=AsyncMock(
+                return_value=SimpleNamespace(
+                    isError=False,
+                    structuredContent=None,
+                    content=[SimpleNamespace(text='{"error": "conversation_id_required", "detail": "missing"}')],
+                )
+            )
+        )
+
+        @asynccontextmanager
+        async def fake_ctx(_self):
+            yield fake_session
+
+        transport = StreamableHttpMekoTransport("https://mcp.mekodata.ai/mcp", "k" * 16)
+        with patch.object(StreamableHttpMekoTransport, "_session", fake_ctx):
+            res = asyncio.run(transport.call_tool("datapack_list", {}))
+        assert res.is_error is True
+        assert res.status_code == 422
+
+    def test_workflows_accept_json_object_wrappers(self):
+        from src.agents.workflows import run_analyst_agent, run_bidder_agent
+        from src.agents.llm import ModelCallResult
+
+        class _FakeModel:
+            def __init__(self, payload):
+                self._payload = payload
+
+            async def generate_validated_json(self, *, system_prompt, user_prompt, validator, extra_secrets=()):
+                parsed = validator(self._payload)
+                return ModelCallResult(
+                    valid=True, parsed=parsed, abstained=False, model_id="m", prompt_hash="p",
+                    input_tokens=1, output_tokens=1, repair_attempted=False, cache_hit=False,
+                )
+
+        bid_res = asyncio.run(
+            run_bidder_agent(
+                agent_id="promo_agent",
+                model=_FakeModel({"proposals": []}),
+                cohort_entry={"cohort_id": "activation"},
+                brand_rules_summary=[],
+                active_lessons_summary=[],
+            )
+        )
+        assert bid_res.parsed == []
+
+        an_res = asyncio.run(
+            run_analyst_agent(
+                model=_FakeModel({"candidate": None}),
+                treatment_aggregates=[],
+                rejection_constraints={},
+            )
+        )
+        assert an_res.parsed is None
+
+        an_rule = asyncio.run(
+            run_analyst_agent(
+                model=_FakeModel({
+                    "candidate": {
+                        "rule": {"condition": {"tenure_band": "new"}, "action": "switch_channel", "channel": "in_app_badge", "scope": "marketing"},
+                        "ruled_out": "email had lower conversion in new tenure band",
+                    }
+                }),
+                treatment_aggregates=[],
+                rejection_constraints={},
+            )
+        )
+        assert an_rule.parsed["rule"]["channel"] == "in_app_badge"
 
     def test_quota_tracker_blocks_when_exhausted(self):
         q = FreeTierQuotaTracker(max_conversation_turns=2)

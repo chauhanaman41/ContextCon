@@ -191,6 +191,7 @@ def apply_revocation_tx(
     """Atomically revoke source_hash and demote direct dependent approved/active lessons."""
     rev_id = f"REV-{uuid.uuid4().hex[:12]}"
     with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext('qh_rev:' || current_schema()))")
         cur.execute(
             """
             INSERT INTO revocations (revocation_id, source_hash, reason, actor)

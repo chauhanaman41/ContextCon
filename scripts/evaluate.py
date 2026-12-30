@@ -144,13 +144,16 @@ async def _main(args):
                   "missing_metric_counts":{k:20-v["n_valid"] for k,v in intervals.items()},
                   "intervals":intervals,"sensitivity_report":sensitivity}
         if rows:
+            from src.adapters.meko import OwnerMekoAdapter
+            # Use raw transport so aggregate report artifact publication does not require a campaign journal scope.
+            publisher = OwnerMekoAdapter(service.journal.transport, cfg, quota=service.owner.quota)
             for seed in seeds:
                 entries = [r for r in rows if r["seed"]==seed]
                 if entries:
-                    await service.owner.artifact_put_json(datapack="ops",filename=f"seed-{seed}.json",
+                    await publisher.artifact_put_json(datapack="ops",filename=f"seed-{seed}.json",
                         payload={"experiment_id":args.experiment_id,"seed":seed,"summaries":entries})
             for filename,content in (("evaluation.json",report),("sensitivity_report.json",sensitivity)):
-                receipt = await service.owner.artifact_put_json(datapack="ops",filename=filename,payload=content)
+                receipt = await publisher.artifact_put_json(datapack="ops",filename=filename,payload=content)
                 print(json.dumps({"file":filename,"digest":receipt.local_sha256,"key":receipt.remote_content_hash}))
         if args.out:
             Path(args.out).write_text(json.dumps(report,indent=2),encoding="utf-8")

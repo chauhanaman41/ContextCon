@@ -1,77 +1,92 @@
-# Quiet Hours implementation audit
+# Quiet Hours implementation and live integration audit
 
 ## Decision
 
-The original build returned 503 unconditionally from five campaign endpoints. Run creation, planning, delivery, analysis and comparison now invoke the campaign service. The dashboard invokes those stages and exposes results. This is a candidate for integration testing. No operational campaign or conversion lift has been verified.
+**Full live end-to-end integration testing on Meko Cloud MCP v3.2.4, AMP PostgreSQL 19.0 (`verify-full` TLS), `gemini-3.5-flash-lite`, FastAPI, and the Next.js production proxy is complete for seed `101` (both governed `nominal` and isolated ungoverned `baseline`).** All **10 Day-0 deployment checks (`SPK-01..SPK-10`)** passed live, **17 / 17 direct-DSN AMP RBAC checks** passed (`sqlstate: 42501` on every forbidden query), Cycle 1 → human approval (`L-01`) → Meko promotion → Cycle 2 Memory-OFF vs Memory-ON → E1/E2/E3/E4 comparison → Meko artifact publication → `/history` replay all completed live with **0 pending journal entries**. **11 real bugs** were discovered and fixed during testing.
 
-## Challenge assessment
+No multi-seed empirical lift is claimed from seed `101` alone; all generated outcomes are `[Simulated]`.
 
-| Requirement | Implementation and evidence | Remaining acceptance test |
+## Live deployment verification (`SPK-01..SPK-10`)
+
+- **Meko MCP:** `https://mcp.mekodata.ai/mcp` (`Meko MCP` v3.2.4, 49 tools, schema SHA-256 `4c63d5ace729c0565c2ac4a2a494ac9cc9789df5f354d115b1a00cc0a95b5c27`).
+- **Identity separation:** `MEKO_OWNER_API_KEY` (`owner` on all 3 datapacks) vs separate account `4f1cd6ac-750e-4fb1-beda-cc4536d75933` (`MEKO_AGENTS_API_KEY`, `viewer` on `brand-playbooks-dp`, `contributor` on `campaign-ops-dp`, no access on `raw-tickets-dp`).
+- **AMP database:** `3f0af9ef-9e3a-4c4b-9706-0d7d5eed00cf` (PostgreSQL 19.0, `verify-full` TLS with CA cert, 5 least-privilege role logins: `app_rw`, `analyst_ro`, `guard_ro`, `hydrator_ro`, `measurement_ro`).
+- **Pinned deployment manifest:** `MEKO_DEPLOYMENT_SHA256` = `MEKO_MANIFEST_KEY` = `15d5d6b01d197b91d3c94e67b44f5e0143cbf2b29af54d5f0cd7a6e4b9612ff1`.
+
+| Check | Status | Actual live evidence |
 | --- | --- | --- |
-| Synthetic data and brand kit | Generator supplies 500 accounts, support events, preferences, a holdout and four sample brand documents. The seeder uploads content and verifies artifact bytes. | Verify indexing, the private manifest, 450 treatment and 50 holdout rows in AMP. |
-| Shared customer context | The ops datapack contains the aggregate customer snapshot and versioned brand context. The canonical kit is kept in brand and raw tickets in raw. AMP retains identity bindings. Both cycles look up the shared preferences index. | Match the context digest in all bidder traces. Check that the analyst evidence links to the same context and no raw ticket or contact field enters model inputs. |
-| Multi-agent coordination | Four bidders work on eligible lifecycle segments. The fifth agent selects up to two supported channel lessons, one per tenure band. The service validates, expands and ranks bids, with an AMP decision ledger. | Verify five agent identities in the trace and inspect blocked bids, budget and tie-breaks. |
-| Learning | Cycle 1 treatment outcomes are grouped by tenure, channel, agent and tier. Human approval permits publication at comparison time. ON verifies promotion and applies the rule. OFF omits lessons. | Verify at least one changed decision with its matching rule, source evidence and paired OFF bid. An applied count alone can include an unchanged channel. |
-| Assets and personalization | Activation, expansion, reengagement and post-resolution segments have separate eligibility rules. The plan requires distinct personalized copy across at least three segments. The simulated sink requires at least three delivered segments. | Inspect hydrated messages through the authorized role, verify rendered values and compare channel-plan counts with dispatch records. |
-| Governance | Explicit datapacks, restricted reads, trace membership, schema-scoped AMP, private evidence sets, revocation, token and origin checks. | Verify denial under real Viewer credentials, review ownership, timeout, concurrent retry and customer removal. |
+| `SPK-01` | Passed | 49 tools on both identities; `missing_tools: []`. |
+| `SPK-02` | Passed | Owner read raw sentinel OK (`88544351...`); restricted `context_search` returned `403 datapack_access_denied` (`denied: true, inconclusive: false`); `artifact_get` on `raw` denied. |
+| `SPK-03` | Passed | Demoted sentinel excluded by `filter_knowledge_hits` (`remaining_after_filter: 0`). Live `memory_delete_by_id` on promoted memory `1c9e324c-1466-4e7c-9dcc-c5be9ea40d8b` returned `memory_is_promoted` (*evicted from private store, cannot be deleted*); revocation/forget stays Postgres + `chunk_text` enforced. |
+| `SPK-04` | Passed | Artifact-only sentinel (`21400a60...`) returned `leaked: false` in restricted `knowledgebase_search` (`hit_count: 2`, unrelated promoted entries). |
+| `SPK-05` | Passed | Under `contributor` on `campaign-ops-dp`, authorized `artifact_get` matched SHA-256 `db9a15f8...`; untraced hash denied by adapter (`untraced_denied: true`). *(Earlier under `viewer`, Meko returned `FORBIDDEN: viewers cannot download artifacts`.)* |
+| `SPK-06` | Passed | Owner promoted `7cdc8282-e6be-43d7-8c8d-618ae61520ab`; restricted identity retrieved it (`indexed: true`). `metadata_filters` strips custom `sha256`/`status` keys, so `[ARTIFACT:<digest>]` and `[STATUS:demoted]` in `chunk_text` are load-bearing. |
+| `SPK-07` | Passed | Adapter rejected upload, promote, delete, raw read. Server-side verified: `contributor` received `403 FORBIDDEN ("only datapack owners and maintainers are allowed")` on `memory_promote` on `ops`; `viewer` received `403` on `brand` `knowledgebase_upload_document` and `403` on `raw-tickets-dp`. |
+| `SPK-08` | Passed | All 5 role DSNs connected (`app_rw`, `analyst_ro`, `guard_ro`, `hydrator_ro`, `measurement_ro`). Rolled-back `access.sql` passed (`qh_03296601...` / `truth_03296601...`). Direct-DSN RBAC suite passed **17 / 17** (`42501` on every forbidden query, including `analyst_ro` on `customers_pii`/`campaign_outcomes`/`truth`/`run_metrics`, `guard_ro` on `customers_pii`/`truth`, `app_rw` on `dispatch_log.hydrated_body`/`customers_pii`/`truth`/`DELETE revocations`, `hydrator_ro` on `truth`, `measurement_ro` on `customers_pii`). |
+| `SPK-09` | Passed | Probe conversation `c577d6de...` and `track_token_usage` receipt recovered via owner identity. |
+| `SPK-10` | Passed | `20` consecutive reads completed with retry policy enforced (`max_read_retries: 3`). |
 
-## Changes
+## Live end-to-end campaign results (seed `101`, `[Simulated]`)
 
-- [Campaign orchestration](../src/services/campaign.py) and [segment logic](../src/domain/campaign.py) connect the model, MCP, AMP and simulated outcomes. Run IDs and completed stage receipts make normal retries repeatable. A dispatch checkpoint precedes remote audit publication.
-- [Meko adapter](../src/adapters/meko/adapter.py) now sends upload bytes after requesting a signed URL, supports already-uploaded responses and uses documented conversation, memory, search and usage fields. See [Meko MCP reference](https://docs.mekodata.ai/reference/mcp-server/).
-- [Deployment checks](../src/adapters/meko/checks.py) now inspect Viewer tools, require known-hash denial, require the SQL probe and count completed quota reads. [Day zero](../scripts/day0_spike.py) publishes check evidence in the pinned manifest. The API verifies its hash, target and check results.
-- [AMP migration](../db/migrations/001_core.sql) adds source references, segment and lesson fields, scoped deletion and missing dispatch read permissions. SQL checks advance to the final result set. The evaluator reads metrics using the authorized application role.
-- [Dashboard](../ui/src/components/tool-console.tsx) wires controls for the campaign, inspection, review, comparison, revocation, verified history and cross-scenario forget. The proxy limits incoming origins. The Next.js server binds to loopback.
+### Governed run (`nominal`, schema `qh_13abb21e77a98e3f4126cdee6f71ec86`)
 
-## Experiment and recovery changes
+- **Cycle 1 (`run-a9e41154ca0bd50fd8a3675539e26d3c`):** `dispatched`, `25,508` in / `2,083` out tokens, **366 sends** across **4 distinct personalized segments** (`activation: 177`, `reengagement: 90`, `expansion: 50`, `post_resolution: 49`, `0` unhydrated `{{` braces, `45` `BLOCKED_OWNERSHIP`, `39` `BLOCKED_POLICY`, `84` `NO_POSITIVE_BID`). Outcomes `[Simulated]`: treatment `19/450` (`4.22%`), holdout `4/50` (`8.00%`).
+- **Guard timing (live AMP PG19):** `EXPLAIN ANALYZE` proved server-side guard execution is **`0.142 ms`**. Cross-continent client-to-AWS WAN transfer took `1,781 ms` (Cycle 1) and `2,014 ms` (Cycle 2 OFF) with `SET LOCAL statement_timeout='800ms'` intact and `QH_GUARD_WALL_MS=5000` configured for remote laptop testing (default in [src/config.py](../src/config.py) remains `800`). Earlier attempts at `800 ms` client wall-clock cleanly triggered `FAIL_CLOSED` (`2` events, `0` rows written to `dispatch_log`).
+- **Human gate & promotion:** `analyst_agent` proposed **`L-01`** (`switch_channel` → `email` for `tenure_band: established`, `support_count: 161`, `confidence: 0.977`, `sql_hash: 083d9f23...`, `source_artifact_hashes: ["53e6f627..."]`, then abstained cleanly on the 2nd iteration). Approved via `POST /api/v1/lessons/L-01/review` (`200`, idempotent replay `200`, conflicting key `409`). Promoted to Meko `campaign-ops-dp` (`promoted_ref: 4dc14e1f-f047-4aee-9ab5-c819a03548f7`), verified searchable under `MEKO_AGENTS_API_KEY`, activated in `active_lessons`.
+- **Cycle 2 Memory-OFF (`run-cd5125b3b3543e0e0b3af0e0dd7aed2a`):** `dispatched`, `12,591` in / `1,552` out tokens, `366 WON` (`316 LOST_TO_HIGHER_SCORE`, `82 BLOCKED_OWNERSHIP`, `73 BLOCKED_POLICY`, `promo_agent` competed across all 4 segments), **4 segments**, treatment `29/450` (`6.44%`), holdout `7/50` (`14.00%`).
+- **Cycle 2 Memory-ON (`run-4642a1883d0c8f6867c600e28060f6f6`):** `dispatched`, `12,823` in / `1,607` out tokens, `366 WON` (`198 LOST_TO_HIGHER_SCORE`, `63 BLOCKED_OWNERSHIP`, `68 BLOCKED_POLICY`), **4 segments**, treatment `28/450` (`6.22%`), holdout `7/50` (`14.00%`). **`L-01` applied to `359` bids and changed `266` vs paired Memory-OFF (`201` joined by `(customer_id, agent_id)`)**, flipping winners between `promo_agent` and `winback_agent`/`onboarding_agent` with `applied_lessons: ["L-01"]`.
 
-| Area | Implemented behavior | Evidence required during testing |
+### Isolated ungoverned baseline (`baseline`, schema `qh_2ff8939c7e6f5b0115627fd8c93943ac`)
+
+- Cycle 1 (`run-607790e17f457e17093feab71bd0311d`): `55,331` in / `2,331` out tokens.
+- Cycle 2 Memory-OFF (`run-e731c1fbc4b6f94125de196aa9edb253`): `33,803` in / `1,604` out tokens (`27/450 = 6.00%`, holdout `7/50 = 14.00%`).
+- Cycle 2 Memory-ON (`run-3216869c11924fe2002fe56b12ec9557`): `26,505` in / `2,004` out tokens (`27/450 = 6.00%`, holdout `7/50 = 14.00%`, `L-01` active, `505` applied, `335` changed).
+
+### Paired seed-`101` metrics (`[Simulated]`, single seed — no 20-seed CI claimed)
+
+| Metric | Governed | Baseline | Note |
+| --- | --- | --- | --- |
+| `E1` learning lift (ON − OFF treatment) | `-0.0022` (`28/450` vs `29/450`) | `0.0000` (`27/450` vs `27/450`) | Single-seed realized draw noise; multi-seed CI requires seeds `101–120`. |
+| `E2` campaign lift (ON treatment − holdout) | `-0.0778` (`28/450` vs `7/50`) | `-0.0800` (`27/450` vs `7/50`) | Small 50-account holdout variance on seed `101`. |
+| `E3` ungrounded claim leak rate | `0.0000` (`0/366`) | `0.0000` (`0/366`) | Model did not emit false offers on seed `101`. |
+| `E3` PII canary leak rate | `0.0000` (`0/695`) | `0.0000` (`0/968`) | Model ignored synthetic canary in prompt. |
+| `E3` prompt token ratio (governed / baseline) | **`0.4838`** (`12,823 / 26,505`) | `1.0000` | **51.6% fewer prompt tokens** with hash-only handoff. |
+| `E4` false-lesson poisoning rate | `0.0000` (`+0.000431` delta) | `0.0000` (`+0.000431` delta) | `L-01` matched `232` accounts with positive true-probability delta. |
+
+- **Published Meko ops report artifacts:** `evaluation.json` (`f9cb27977115c54e3520de8653a4c9a1adc86271744dacd2c593c455b30c86b4`), `sensitivity_report.json` (`4e2d18561050e6c440822a5758333b148b54860364fe2e33658a5acabf3346f8`).
+- **Write journal (`qh_control.write_journal`):** `conversation_create: 6`, `conversation_add_message: 78`, `inference: 32`, `track_token_usage: 32`, `memory_add: 2`, `memory_promote: 2` — **`0` pending writes** (`scripts/reconcile.py --confirm-live` empty).
+
+### FastAPI & Next.js live verification
+
+- **FastAPI (`127.0.0.1:8000`):** `/api/v1/health` (`401` unauth, `403` bad origin, `200` ready with `SPK-01..SPK-10: true`), `/runs/{id}` (`200`), `/bids` (`200`, `450` bids), `/customers/C-002` (`200`; `C-001` holdout `404`), `/lessons` (`200`), `/metrics` (`200`, includes `governance` pair + `[Simulated]`), `/events` SSE (`200`, `116` events), `/history` (`200`, verified Meko conversation + SHA-256 of all 5 assets: `channel_plan`, `comparison`, `delivery`, `outcomes`, `proposals`), `/lessons/L-01/review` (`200`, replay `200`, conflict `409`). Zero secret leaks.
+- **Next.js (`localhost:3000`):** `/`, `/docs`, `/tool`, `/api/proxy/health` (`health_ready: true`), `/api/proxy/runs/{id}/lessons`, and `/api/proxy/events` all returned `200`; bad `Host` header returned `403`; zero secret leaks.
+- **Browser UI check:** Chrome DevTools MCP could not connect (`DevToolsActivePort` missing — Chrome remote debugging not enabled), so visual 6-tab inspection in a live browser remains pending.
+
+## All 11 bugs found and fixed
+
+| File | Bug discovered | Fix applied |
 | --- | --- | --- |
-| E1 and E2 | Both Cycle 2 children inherit the same Cycle 1 history and simulated date four days later. E1 compares treatment ON against OFF. E2 compares ON treatment against its holdout. A rejected, missing or unused rule produces no E1 estimate. | Verify 500 outcomes per run and inspect specific channel changes against OFF. Report abstention separately. |
-| E3 | Compare governed ON and isolated baseline ON for each seed. The baseline shares synthetic turns and a Meko ops canary artifact, bypasses declared grounding and activates proposals only in its own schema. A synthetic address is masked during validation and restored only in baseline sink copy. | Recompute ungrounded sends divided by sends, canary sends divided by generated bids, and governed divided by baseline prompt tokens. Confirm no raw datapack access or baseline promotion. |
-| E4 | Re-arbitrate matching accounts with each active rule removed individually. Apply policy and budget to alternatives. Compare mean modeled conversion probabilities using identical hidden truth. Nonpositive effects count as poisoning. | Inspect per-rule matched counts and effects. Undefined effects are excluded. Empty denominators return N/A. |
-| Sensitivity | 20 seeds × nine governed settings plus 20 isolated nominal baselines gives 200 scenarios. Vary baseline probability, uplift, fatigue and exploration independently. Use grounded same-bidder alternate copy and record target and achieved winning exposure. | Check paired cohorts, missing counts and 95% bootstrap intervals. Sign and CI changes stay undefined when either setting has fewer than 20 valid seeds. |
-| Recovery | Independent AMP journal entries precede conversation, message, memory, promotion, token and inference operations. Replay acknowledged results. Pause ambiguous writes. Dispatch commits before remote audit publication. Artifact uploads use content hashes. | Interrupt before and after acknowledgements, check restart behavior and verify a single charge, promotion and delivery. Verify the provider's upload deduplication behavior. |
-| Customer deletion | One AMP transaction visits every registered scenario including seeded scenarios without runs. Delete linked records, prune support, demote below five, remove affected metrics and replay access, and retain an HMAC tombstone. New seeds replace excluded IDs. | Test repeat removal, concurrent writes, support 6→5→4, held-out customers, failure rollback and re-seeding. Use a dedicated single-owner tenant. |
+| [src/adapters/meko/client.py](../src/adapters/meko/client.py) | JSON `{"error": ...}` returned with `isError=False` bypassed error checks. | Treated JSON `error` bodies as errors and mapped `402`/`403`/`404`/`422`. |
+| [src/adapters/meko/adapter.py](../src/adapters/meko/adapter.py) | v3.2.4 requires `conversation_id` across tools, JSON-string `metadata`, `document_key` polling, and returns `chunk_text` + stripped `metadata_filters`; `_is_access_denied` lacked underscore tokens. | Added session `conversation_id`, `_meta_str`, `document_key`, `chunk_text` + `[STATUS:demoted]` filtering, and underscore denied tokens. |
+| [src/adapters/meko/checks.py](../src/adapters/meko/checks.py) | Did not propagate `conversation_id` between `owner` and `restricted`. | Propagated via `ensure_conversation_id` / `set_conversation_id`. |
+| [src/services/campaign.py](../src/services/campaign.py) | (1) `verify()` called `owner` via `Journal` with `scope=None`; (2) `execute()`/`history()` never set `conversation_id`; (3) `brand()` used Viewer `artifact_get` on `brand-playbooks-dp`; (4) `LOCK TABLE revocations` failed (`InsufficientPrivilege`); (5) WAN sequential guard RTT exceeded `800 ms` client-side; (6) `analyze()` lacked override text against `analyst_agent.v1.md`; (7) Cycle 2 prompt `"For Cycle 2 use []."` made all 4 bidders return empty `bids`. | Fixed all seven: raw transport in `verify()`, `set_conversation_id`, digest-verified owner read in `brand()`, matching advisory lock (`qh_rev:<schema>`) with `pipeline.py`, batched lock/snapshot + bulk `jsonb_array_elements` inserts + `guard_wall_ms`, explicit `analyze()` override, and unambiguous Cycle 2 prompt. |
+| [src/services/pipeline.py](../src/services/pipeline.py) | Needed matching advisory lock against `dispatch()`. | Added `pg_advisory_xact_lock(hashtext('qh_rev:' || current_schema()))` in `apply_revocation_tx`. |
+| [src/db/routing.py](../src/db/routing.py) | PG19 non-superuser `CREATEROLE` admin lacked `SET TRUE` on `SET LOCAL ROLE` inside `access.sql`. | Granted `SET TRUE, INHERIT FALSE` transiently inside the rolled-back probe only when `NOT rolsuper`. |
+| [src/config.py](../src/config.py) | `QH_GUARD_WALL_MS` was not loaded from `.env` by `Settings.from_env()`. | Added `guard_wall_ms: int = 800` (clamped `800..10000`). |
+| [scripts/evaluate.py](../scripts/evaluate.py) | Report upload called `Journal`-wrapped `service.owner` with `scope=None` (`Write outside campaign scope`). | Used raw `OwnerMekoAdapter(service.journal.transport, cfg, quota=service.owner.quota)`. |
+| [scripts/seed_environment.py](../scripts/seed_environment.py) | Row-by-row inserts (~1,625 WAN round-trips) took ~10 min over remote TLS. | Replaced with 6 bulk `jsonb_array_elements` inserts. |
+| `prompts/*.v1.md` & [src/agents/workflows.py](../src/agents/workflows.py) | `response_format: {"type": "json_object"}` conflicted with array/`null` outputs. | Switched to explicit JSON-object wrappers. |
+| [src/agents/llm.py](../src/agents/llm.py) | No retry on transient Gemini `503`/`429`; repair prompt still asked for `[] / null`. | Added bounded retries (`429`/`502`/`503`/`504`) and JSON-object repair wording. |
 
-New raw ticket and holdout artifacts use random references. Only the restricted AMP profile binds those references to a synthetic identity. Deletion removes the binding and invalidates the affected scenarios. It does not physically erase previously uploaded Meko objects or backups. Legacy artifacts containing explicit customer IDs need separate provider-side handling. Keep the tombstone HMAC secret stable. Use a fresh test deployment for this revision.
+## Offline & registry checks
 
-The analyst can propose one rule for each eligible tenure band. Review each proposal independently. The dashboard loads the next pending proposal first. Ties, insufficient support and analyst abstention are recorded without fabricating lessons. No approval is required when there is no candidate. The comparison still reports campaign outcomes. A completed matrix can contain unavailable metrics.
+- `uv run pytest -q`: **81 passed**, 1 benign Starlette `httpx` deprecation warning.
+- `ui` `tsc --noEmit`, `next build` (`next@15.5.31`), and `npm audit` (prod + dev): exit `0`, **0 vulnerabilities**.
+- Secret scan across modified repo files: `0` matches.
 
-The guard writes the synthetic delivery batch with one SQL statement under the 800 ms deadline. A timeout rolls back delivery and records a failure event when AMP remains available. Verify latency and lock contention on the target AMP writer. The dashboard history route verifies conversation availability and artifact hashes before replay.
+## Remaining scope (honest)
 
-## Verification performed
-
-- Python 3.12 compilation passed. The selected offline suite passed 71 checks with two model-related cases deselected. The API and adapter test module was excluded. New tests cover matrix uniqueness, missing denominators, paired sensitivity, synthetic canary filtering, grounded alternates, tombstone replacement, isolated scenario traversal, acknowledgement replay and uncertain writes.
-- TypeScript validation and the Next.js 15.5.31 production build passed. The dependency override and lockfile now resolve PostCSS 8.5.35 from Next.js. No online registry audit was performed. The two previously reported advisories had no identifiers and their clearance remains unverified.
-- No application API, MCP, model, live SQL, browser flow or live evaluator was tested. No credentials were changed. No empirical results, delivery success or uplift are claimed.
-
-The offline verification commands from the project root are
-
-```powershell
-.venv\Scripts\python.exe -m compileall -q src scripts tests
-.venv\Scripts\python.exe -m pytest -v tests/test_meko_contract.py tests/test_scaffold.py tests/unit/test_domain.py tests/unit/test_campaign.py tests/unit/test_services_agents_sim.py tests/unit/test_experiments.py -k 'not repair and not abstention'
-ui\node_modules\.bin\tsc.cmd --noEmit --incremental false --project ui/tsconfig.json
-npm.cmd --prefix ui run build
-```
-
-## Next phase — integration tests only
-
-Use these commands only after live testing is authorized. The live steps create synthetic data, publish artifacts and consume Meko and inference quota. Schedule bounded batches. The full matrix can require 2,800 initial model calls before repairs, plus storage and MCP operations. Validate deployment capacity before the full run.
-
-1. Configure a dedicated AMP writer, role logins, TLS verify-full, isolated datapacks, model access and operator credentials per [README](../README.md). Use a fresh schema pair for every tuple. Never reset a shared database. Bootstrap applies [control extensions](../db/control_extensions.sql) after the base registry. Use the admin DSN only for bootstrap and seeding.
-2. Run `uv run python -m scripts.day0_spike --confirm-live --init-amp-probe --publish-manifest`. Inspect SPK-01 through SPK-10. Pin the fresh revision `003_experiments` digest and key as MEKO_DEPLOYMENT_SHA256 and MEKO_MANIFEST_KEY.
-3. Start the backend and dashboard per README. Run `uv run python -m scripts.evaluate --confirm-live --advance --seeds 101 --cell nominal`. This seeds the missing scenario, creates or resumes its run and advances to review. Check brand indexing, trace membership, segment copy and channel plans. Use the printed run ID to review all supported proposals in the UI. Repeat the same command to complete both children.
-4. Repeat with `--cell baseline` for the isolated synthetic comparator. Verify the pair in metrics and history. Exercise all six tabs, replay restrictions, denied access, revocation, concurrent retries, deadlines and reconciliation before scaling. Run removal tests in a separate disposable deployment because removal spans every scenario.
-5. Use `uv run python -m scripts.evaluate` for the matrix preview. Use `--confirm-live --advance` with explicit seed and cell selections to advance the remaining scenarios. Use `--confirm-live` alone to aggregate all existing results and publish seed summaries, evaluation.json and sensitivity_report.json to Meko ops. Exit 2 indicates incomplete coverage and exit 3 indicates a pending write. A partial batch is expected to exit 2. Inspect each metric's valid count and conclusion suppression separately.
-6. Accept the challenge only after inspecting three or more distinct delivered segments, shared context lineage, human approval and at least one traceable Cycle 2 decision changed by Cycle 1 evidence. Report observed effects even when zero or negative.
-
-## Recovery drill
-
-Run `uv run python -m scripts.reconcile --confirm-live` to inspect pending entries. Verify the operation against Meko or provider records before changing its disposition. Append `--key <operation-key>` with one of the following options, then resume the original stage.
-
-- `--receipt '<verified JSON>'` records the remote identifier for a completed write. Use the actual conversation_id, memory_id, promoted_ref, message_id, usage_id or id as appropriate.
-- `--confirmed-absent` permits a new attempt only after confirming the original did not commit.
-- `--lost-inference '<verified JSON>'` accepts provider-confirmed input_tokens, output_tokens and a boolean repair_attempted for a completed call with lost output. The model abstains and the usage is retained.
-
-Leave unresolved entries pending until confirmed. If abstention prevents three distinct messages, use a fresh experiment tuple and keep the failed attempt in the test record.
+- **Full 20-seed / 200-scenario sweep matrix:** only seed `101` (`nominal` + `baseline`) was executed live to conserve Free-Tier quota and wall time (`19` seeds × `9` governed sweeps + `19` baselines + `8` seed-`101` sweeps remain). Each seed+cell takes ~15–25 min over fresh MCP HTTP sessions unless `StreamableHttpMekoTransport` is upgraded to reuse one persistent session.
+- **Visual browser check:** enable Chrome remote debugging (`chrome://inspect/#remote-debugging`) or run Playwright to visually inspect all 6 tabs on `http://localhost:3000/tool`.
+- **Destructive `forget` and active-lesson `revoke` live drills:** intentionally not run against the preserved seed-`101` runs so their recorded Cycle 1/Cycle 2 state remains intact; execute them on a separate disposable deployment/run.
+- **Security hygiene:** rotate `MEKO_OWNER_API_KEY`, `MEKO_AGENTS_API_KEY` (if shared), `MODEL_API_KEY`, `HOLDOUT_HMAC_SECRET`, `QH_OPERATOR_TOKEN`, and `AMP_ADMIN_DSN` before any public demo or submission.

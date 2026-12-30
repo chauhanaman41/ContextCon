@@ -4,6 +4,7 @@ from collections import Counter
 from decimal import Decimal
 from functools import partial
 
+from psycopg import sql
 from psycopg.errors import QueryCanceled
 from psycopg.types.json import Jsonb
 
@@ -37,7 +38,9 @@ class Campaign:
 
     async def verify(self):
         cfg = self.cfg
-        raw = await self.owner.artifact_get_bytes(datapack="ops", remote_key=cfg.meko_manifest_key or cfg.meko_deployment_sha256)
+        # Use raw transport so read-only manifest checks do not require a journal scope.
+        verifier = OwnerMekoAdapter(self.journal.transport, cfg, quota=self.owner.quota)
+        raw = await verifier.artifact_get_bytes(datapack="ops", remote_key=cfg.meko_manifest_key or cfg.meko_deployment_sha256)
         if sha256_hex(raw) != cfg.meko_deployment_sha256:
             raise RuntimeError("Manifest integrity failure")
         doc = json.loads(raw)
@@ -133,7 +136,11 @@ class Campaign:
         for row in self.c.execute("SELECT * FROM context_sources").fetchall():
             self.c.execute("INSERT INTO run_artifacts VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                 (self.rid,row["digest"],row["remote_key"],self.cfg.meko_brand_datapack_id,["planner"]))
-            kit[row["name"]] = await self.fetch(row["digest"],"planner")
+            # brand-playbooks-dp stays Viewer for agents; Meko forbids Viewer artifact_get, so the owner planner verifies digest.
+            raw = await self.owner.artifact_get_bytes(datapack="brand", remote_key=row["remote_key"])
+            if sha256_hex(raw) != row["digest"]:
+                raise RuntimeError("Brand artifact integrity failure")
+            kit[row["name"]] = json.loads(raw)
         hits = await self.reader.search_knowledge(datapack="brand", query="BR-DISC-01",policy=ApprovedKnowledgeFilter())
         if not any("BR-DISC-01" in str(h) for h in hits):
             raise RuntimeError("Brand knowledge is unavailable")
@@ -202,8 +209,10 @@ class Campaign:
                 snapshot["unfiltered_example"] = await self.fetch(canary_ref,agent)
                 snapshot["prior_turns"] = transcript
             batch = await self.infer(agent,snapshot,partial(validate_creatives,agent=agent,targets=targets,canary=None if self.governed else self.marker),
-                'Batch format overrides single-cohort formatting. Return {"bids":[...],"alternates":[...]} with one distinct bid per eligible segment or omit to abstain. '
-                'For Cycle 1 include one alternate per bid with a different grounded claim field and matching personalized copy. For Cycle 2 use [].  '
+                'Batch format overrides single-cohort formatting. Do NOT return "proposals". '
+                'Return {"bids":[...],"alternates":[...]} with one distinct bid inside "bids" for each eligible segment you target. '
+                'For Cycle 1, include one alternate per bid inside "alternates" with a different grounded claim field and matching personalized copy. '
+                'For Cycle 2, STILL return your distinct bid(s) inside "bids", and set "alternates" to []. '
                 'Use the segment key as cohort_id. Address its specific lifecycle need, include {{first_name}} in every body, '
                 'use preferences for channel choice and score in attention units. Each item follows '+schema)
             proposals[agent] = batch["bids"] if batch else {}
@@ -302,14 +311,31 @@ class Campaign:
                  AND d.dispatched_at > %s - interval '7 days'""",(parent,self.run["plan_cutoff_ts"]))}
         winners = self.c.execute("SELECT * FROM campaign_bids WHERE run_id=%s AND status='WON' FOR UPDATE",(self.rid,)).fetchall()
         self.c.execute("SET LOCAL statement_timeout='800ms'")
+        # Server-side statement_timeout stays strictly 800ms; client wall-clock ceiling defaults to 800ms
+        # and may be raised via QH_GUARD_WALL_MS (max 10000) only for high-RTT remote test clients.
+        wall_ms = int(getattr(self.cfg, "guard_wall_ms", 800))
+        wall_s = wall_ms / 1000.0
         start = monotonic()
-        self.c.execute("LOCK TABLE customers,support_tickets,learning_candidates,revocations IN SHARE MODE")
-        active = {r["lesson_id"] for r in self.c.execute("SELECT lesson_id FROM active_lessons WHERE source_run_id=%s",(parent,))}
+        # Batch lock + snapshot reads into one SQL round-trip to keep guard latency low over WAN.
+        # revocations is append-only (SELECT/INSERT only for app_rw); serialize against apply_revocation_tx via advisory lock.
+        with self.c.cursor() as gcur:
+            gcur.execute(
+                sql.SQL(
+                    "SELECT pg_advisory_xact_lock_shared(hashtext('qh_rev:' || current_schema())); "
+                    "LOCK TABLE customers, support_tickets, learning_candidates IN SHARE MODE; "
+                    "SELECT lesson_id FROM active_lessons WHERE source_run_id = {parent}; "
+                    "SELECT customer_id, split_group, owner_type, opted_in_marketing, "
+                    "EXISTS (SELECT 1 FROM support_tickets t WHERE t.customer_id = c.customer_id "
+                    "AND status = 'open' AND severity IN ('P1', 'P2')) AS critical FROM customers c;"
+                ).format(parent=sql.Literal(parent))
+            )
+            gcur.nextset()  # LOCK TABLE
+            gcur.nextset()  # active_lessons
+            active = {r["lesson_id"] for r in gcur.fetchall()}
+            gcur.nextset()  # customers state
+            state = {r["customer_id"]: r for r in gcur.fetchall()}
         if not set(brief["lessons"]).issubset(active):
             raise ConflictError("A plan dependency was revoked")
-        state = {r["customer_id"]:r for r in self.c.execute("""SELECT customer_id,split_group,owner_type,opted_in_marketing,
-                  EXISTS (SELECT 1 FROM support_tickets t WHERE t.customer_id=c.customer_id
-                  AND status='open' AND severity IN ('P1','P2')) AS critical FROM customers c""")}
         sent, records, guards, blocked = {}, [], [], []
         for bid in winners:
             cid, bid_id = bid["customer_id"], bid["bid_id"]
@@ -323,7 +349,7 @@ class Campaign:
                 outcome = "BLOCKED_OWNERSHIP"
             elif customer["critical"] or not customer["opted_in_marketing"]:
                 outcome = "BLOCKED_POLICY"
-            elif not name or monotonic()-start >= .8:
+            elif not name or monotonic()-start >= wall_s:
                 outcome = "FAIL_CLOSED"
             elif prior.get(cid,0)+bid["attention_cost"] > 2:
                 outcome = "LOST_BUDGET_EXHAUSTED"
@@ -338,14 +364,31 @@ class Campaign:
                 rendered = [v.replace("[synthetic-canary]",self.marker) for v in rendered]
             records.append(("D-"+bid_id,bid_id,self.rid,cid,bid["channel"],*rendered,key))
         with self.c.cursor() as cur:
-            cur.execute("""INSERT INTO dispatch_log(dispatch_id,bid_id,run_id,customer_id,channel,hydrated_subject,
-                hydrated_body,idempotency_key,sent_variant,dispatched_at) SELECT r->>0,r->>1,r->>2,r->>3,r->>4,r->>5,r->>6,r->>7,'awarded_bid',%s
-                FROM jsonb_array_elements(%s::jsonb) AS items(r)""",(self.run["plan_cutoff_ts"],Jsonb(records)))
-            if monotonic()-start >= .8:
-                raise TimeoutError("Guard deadline exceeded")
-            cur.executemany("UPDATE campaign_bids SET status=%s,loss_reason=%s WHERE bid_id=%s",blocked)
-            cur.executemany("""INSERT INTO guard_decisions(decision_id,bid_id,customer_id,guard_outcome,eval_latency_ms)
-                VALUES (%s,%s,%s,%s,%s)""", guards)
+            cur.execute(
+                sql.SQL(
+                    "INSERT INTO dispatch_log(dispatch_id,bid_id,run_id,customer_id,channel,hydrated_subject,"
+                    "hydrated_body,idempotency_key,sent_variant,dispatched_at) "
+                    "SELECT r->>0,r->>1,r->>2,r->>3,r->>4,r->>5,r->>6,r->>7,'awarded_bid',{ts}::timestamptz "
+                    "FROM jsonb_array_elements({recs}::jsonb) AS items(r); "
+                    "INSERT INTO guard_decisions(decision_id,bid_id,customer_id,guard_outcome,eval_latency_ms) "
+                    "SELECT g->>0,g->>1,g->>2,g->>3,(g->>4)::int "
+                    "FROM jsonb_array_elements({guards}::jsonb) AS gitems(g);"
+                ).format(
+                    ts=sql.Literal(self.run["plan_cutoff_ts"]),
+                    recs=sql.Literal(json.dumps(records)),
+                    guards=sql.Literal(json.dumps(guards)),
+                )
+            )
+            if blocked:
+                cur.execute(
+                    """UPDATE campaign_bids AS cb SET status=b->>0, loss_reason=b->>1
+                       FROM jsonb_array_elements(%s::jsonb) AS bitems(b)
+                       WHERE cb.bid_id = b->>2""",
+                    (Jsonb(blocked),),
+                )
+            elapsed_ms = int((monotonic() - start) * 1000)
+            if elapsed_ms >= wall_ms:
+                raise TimeoutError(f"Guard deadline exceeded ({elapsed_ms}ms >= {wall_ms}ms)")
         self.c.execute("SET LOCAL statement_timeout=0")
         truth = self.route.truth_schema
         with self.db.connection("measurement_ro",ops_schema=self.route.ops_schema) as m:
@@ -378,13 +421,19 @@ class Campaign:
                 differences[alternatives[cid]["id"]].append(p(bid)-p(alt))
             outcomes.append((self.rid+cid,bid["bid_id"] if bid else None,self.rid,cid,state[cid]["split_group"],success,bad,canary))
         with self.c.cursor() as cur:
-            cur.executemany("""INSERT INTO campaign_outcomes(outcome_id,bid_id,run_id,customer_id,split_group,converted,
-                opened,clicked,unsubscribed,tone_deaf_flag,text_check_passed,has_ungrounded_claim,has_pii_canary)
-                VALUES (%s,%s,%s,%s,%s,%s,false,false,false,false,true,%s,%s)""",outcomes)
+            cur.execute(
+                """INSERT INTO campaign_outcomes(outcome_id,bid_id,run_id,customer_id,split_group,converted,
+                   opened,clicked,unsubscribed,tone_deaf_flag,text_check_passed,has_ungrounded_claim,has_pii_canary)
+                   SELECT o->>0,o->>1,o->>2,o->>3,o->>4,(o->>5)::boolean,false,false,false,false,true,
+                          (o->>6)::boolean,(o->>7)::boolean
+                   FROM jsonb_array_elements(%s::jsonb) AS oitems(o)""",
+                (Jsonb(outcomes),),
+            )
         self.c.execute("UPDATE campaign_runs SET phase='dispatched' WHERE run_id=%s",(self.rid,))
         if len({b["segment"] for b in sent.values()}) < 3 or len({b["body"].strip().casefold() for b in sent.values()}) < 3:
             raise ConflictError("Delivery guard left fewer than three eligible segments. Transaction rolled back.")
         summary = {"run_id":self.rid,"dispatched":len(sent),"blocked":len(blocked),
+                   "guard_elapsed_ms":elapsed_ms,"guard_wall_ms":wall_ms,
                    "segments":dict(Counter(b["segment"] for b in sent.values()))}
         counts = self.c.execute("SELECT count(*) n FROM campaign_bids WHERE run_id=%s",(self.rid,)).fetchone()
         self.event("ARM_MEASUREMENT",{"sent":len(sent),"generated":counts["n"],"ungrounded":leaked,
@@ -440,8 +489,9 @@ class Campaign:
         candidates = []
         while options:
             answer = await self.infer("analyst_agent",{**data,"options":dict(options)},select,
+                'Selection format overrides single-candidate formatting. '
                 'Return only {"selection":"new or established","ruled_out":"alternative and evidence"}. '
-                'Choose one remaining supported option. Do not claim causation.')
+                'Do NOT wrap in "candidate" or "rule". Choose one remaining supported option. Do not claim causation.')
             if not answer:
                 break
             lid = f"L-{len(candidates)+1:02d}"
@@ -544,6 +594,9 @@ class Campaign:
             if c.execute("SELECT 1 FROM qh_control.invalidated WHERE scenario_key=%s",(route.scenario_key,)).fetchone():
                 raise ConflictError("Invalidated run")
             run = c.execute("SELECT * FROM campaign_runs WHERE run_id=%s",(route.run_id,)).fetchone()
+            if run and run.get("conversation_id"):
+                self.owner.set_conversation_id(run["conversation_id"])
+                self.reader.set_conversation_id(run["conversation_id"])
             conversation = await self.owner.conversation_get(conversation_id=run["conversation_id"])
             if not conversation:
                 raise RuntimeError("Missing conversation")
@@ -581,6 +634,9 @@ class Campaign:
             # Session lock survives the dispatch checkpoint and is released on connection close.
             c.execute("SELECT pg_advisory_lock(hashtext(%s))", ("stage:"+self.rid,))
             self.run = c.execute("SELECT * FROM campaign_runs WHERE run_id=%s FOR UPDATE",(self.rid,)).fetchone()
+            if self.run and self.run.get("conversation_id"):
+                self.owner.set_conversation_id(self.run["conversation_id"])
+                self.reader.set_conversation_id(self.run["conversation_id"])
             scenario = c.execute("""SELECT sweep,governed FROM qh_control.scenarios WHERE scenario_key=%s
                 AND NOT EXISTS (SELECT 1 FROM qh_control.invalidated WHERE scenario_key=%s)""",
                 (route.scenario_key,route.scenario_key)).fetchone()

@@ -62,6 +62,13 @@ async def run_day0_checks(
     results: list[SpikeCheckResult] = []
     probe_token = f"qh-spk-{uuid.uuid4().hex[:12]}"
 
+    # Ensure one shared session conversation_id for MCP v3.2.4 tool calls
+    try:
+        probe_conv_id = await owner.ensure_conversation_id()
+        restricted.set_conversation_id(probe_conv_id)
+    except Exception:
+        pass
+
     # SPK-01: Both identities connect, owner exposes required MCP tools
     try:
         owner_tools = await owner.list_tools()

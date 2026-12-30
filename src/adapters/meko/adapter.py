@@ -165,7 +165,10 @@ def _is_access_denied(result: ToolCallResult) -> bool:
     if result.status_code == 403:
         return True
     text = (result.raw_error_text or json.dumps(result.data, default=str)).lower()
-    return any(tok in text for tok in ("forbidden", "read_only_access", "permission denied", "403", "access denied"))
+    return any(
+        tok in text
+        for tok in ("forbidden", "read_only_access", "permission denied", "permission_denied", "403", "access denied", "access_denied")
+    )
 
 
 def _is_quota_error(result: ToolCallResult) -> bool:
@@ -220,14 +223,26 @@ def filter_knowledge_hits(
     accepted: list[dict[str, Any]] = []
     for hit in hits:
         doc_id = str(hit.get("document_id") or hit.get("id") or "")
-        meta = hit.get("metadata") if isinstance(hit.get("metadata"), Mapping) else {}
+        # Meko MCP v3.2.4 returns metadata_filters and chunk_text; keep legacy fallbacks.
+        raw_meta = hit.get("metadata") if isinstance(hit.get("metadata"), Mapping) else hit.get("metadata_filters")
+        if isinstance(raw_meta, str):
+            try:
+                parsed_meta = json.loads(raw_meta)
+                meta: Mapping[str, Any] = parsed_meta if isinstance(parsed_meta, Mapping) else {}
+            except json.JSONDecodeError:
+                meta = {}
+        elif isinstance(raw_meta, Mapping):
+            meta = raw_meta
+        else:
+            meta = {}
+        body_text = str(hit.get("text") or hit.get("content") or hit.get("chunk_text") or "")
         content_hash = str(hit.get("content_hash") or meta.get("sha256") or "")
         lesson_id = str(meta.get("lesson_id") or "")
         scope = str(meta.get("scope") or "")
         lineage = str(meta.get("run_lineage") or "")
-        status = str(meta.get("status") or "active")
+        status = str(meta.get("status") or ("demoted" if "[STATUS:demoted]" in body_text else "active"))
 
-        if status != "active":
+        if status != "active" or "[STATUS:demoted]" in body_text:
             continue
         if policy.allowed_doc_ids and doc_id not in policy.allowed_doc_ids:
             continue
@@ -235,8 +250,7 @@ def filter_knowledge_hits(
             continue
         if policy.allowed_hashes and not policy.allowed_hashes.intersection(
             {content_hash, str(meta.get("sha256", ""))}
-        ) and not any(f"[ARTIFACT:{digest}]" in str(hit.get("text") or hit.get("content") or "")
-                      for digest in policy.allowed_hashes):
+        ) and not any(f"[ARTIFACT:{digest}]" in body_text for digest in policy.allowed_hashes):
             continue
         if policy.allowed_scopes and scope not in policy.allowed_scopes:
             continue
@@ -254,12 +268,32 @@ class OwnerMekoAdapter:
         transport: MekoTransport,
         settings: Settings,
         quota: FreeTierQuotaTracker | None = None,
+        conversation_id: str | None = None,
     ) -> None:
         self._transport = transport
         self._settings = settings
         self._secrets = settings.secret_values()
         self.quota = quota or FreeTierQuotaTracker()
         self._datapacks = settings.datapack_id_map()
+        self._conversation_id = conversation_id
+
+    def set_conversation_id(self, conversation_id: str) -> None:
+        self._conversation_id = conversation_id
+
+    async def ensure_conversation_id(self, conversation_id: str | None = None) -> str:
+        if conversation_id:
+            return conversation_id
+        if self._conversation_id:
+            return self._conversation_id
+        cid = await self.conversation_create(
+            title="Quiet Hours operations session",
+            metadata={"purpose": "mcp_session"},
+        )
+        self._conversation_id = cid
+        return cid
+
+    def _meta_str(self, metadata: Mapping[str, Any]) -> str:
+        return json.dumps(redact_mapping(dict(metadata), self._secrets), default=str)
 
     def datapack_id(self, logical_name: str) -> str:
         dp = self._datapacks.get(logical_name, "")
@@ -288,8 +322,10 @@ class OwnerMekoAdapter:
         filename: str,
         payload: Any,
         media_type: str = "application/json",
+        conversation_id: str | None = None,
     ) -> StoredArtifactReceipt:
         dp_id = self.datapack_id(datapack)
+        conv_id = await self.ensure_conversation_id(conversation_id)
         raw_bytes = canonical_json_bytes(payload)
         local_hash = sha256_hex(raw_bytes)
 
@@ -298,6 +334,7 @@ class OwnerMekoAdapter:
                 "artifact_put",
                 {
                     "datapack_id": dp_id,
+                    "conversation_id": conv_id,
                     "filename": filename,
                     "content_type": media_type,
                     "content_base64": base64.b64encode(raw_bytes).decode("ascii"),
@@ -329,6 +366,7 @@ class OwnerMekoAdapter:
                 "artifact_put",
                 {
                     "datapack_id": dp_id,
+                    "conversation_id": conv_id,
                     "filename": f"{filename}.part{idx:03d}",
                     "content_type": "application/octet-stream",
                     "content_base64": base64.b64encode(part).decode("ascii"),
@@ -350,6 +388,7 @@ class OwnerMekoAdapter:
             "artifact_put",
             {
                 "datapack_id": dp_id,
+                "conversation_id": conv_id,
                 "filename": f"{filename}.manifest.json",
                 "content_type": "application/json",
                 "content_base64": base64.b64encode(manifest_bytes).decode("ascii"),
@@ -366,12 +405,19 @@ class OwnerMekoAdapter:
             is_manifest=True,
         )
 
-    async def artifact_get_bytes(self, *, datapack: str, remote_key: str) -> bytes:
+    async def artifact_get_bytes(
+        self,
+        *,
+        datapack: str,
+        remote_key: str,
+        conversation_id: str | None = None,
+    ) -> bytes:
         dp_id = self.datapack_id(datapack)
+        conv_id = await self.ensure_conversation_id(conversation_id)
         res = await _call_read_with_retry(
             self._transport,
             "artifact_get",
-            {"datapack_id": dp_id, "content_hash": remote_key},
+            {"datapack_id": dp_id, "conversation_id": conv_id, "content_hash": remote_key},
             extra_secrets=self._secrets,
         )
         b64 = res.data.get("content_base64")
@@ -380,17 +426,25 @@ class OwnerMekoAdapter:
         return base64.b64decode(b64.encode("ascii"))
 
     async def upload_brand_document(
-        self, *, filename: str, content: str, content_type: str = "text/markdown"
+        self,
+        *,
+        filename: str,
+        content: str,
+        content_type: str = "text/markdown",
+        conversation_id: str | None = None,
+        poll_timeout_s: float = DEFAULT_POLL_TIMEOUT_S,
     ) -> dict[str, Any]:
         encoded = content.encode("utf-8")
         if len(encoded) > 5 * 1024 * 1024:
             raise MekoError("Brand document exceeds Meko Free Tier 5 MB per-file cap")
         self.quota.consume(kb_bytes=len(encoded))
         dp_id = self.datapack_id("brand")
+        conv_id = await self.ensure_conversation_id(conversation_id)
         res = await self._write_once(
             "knowledgebase_upload_document",
             {
                 "datapack_id": dp_id,
+                "conversation_id": conv_id,
                 "filename": filename,
                 "content_head_base64": base64.b64encode(encoded[:3072]).decode("ascii"),
                 "content_hash": sha256_hex(encoded),
@@ -398,30 +452,72 @@ class OwnerMekoAdapter:
             },
         )
         if res.data.get("already_uploaded") is True:
-            return {"document_id": res.data.get("document_id"), "sha256": sha256_hex(encoded)}
+            return {"document_id": res.data.get("document_id"), "sha256": sha256_hex(encoded), "raw": redact_mapping(res.data, self._secrets)}
         url = res.data.get("upload_url") or res.data.get("presigned_url") or res.data.get("url")
         if not url or not str(url).startswith("https://"):
-            raise MekoError("Missing HTTPS knowledge upload URL")
+            raise MekoError(f"Missing HTTPS knowledge upload URL: {sorted(res.data.keys())}")
         async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
             fields = res.data.get("fields") or res.data.get("upload_fields")
             if fields:
                 response = await client.post(url, data=fields, files={"file": (filename, encoded, content_type)})
             else:
-                response = await client.post(url, content=encoded, headers={"Content-Type": content_type})
+                response = await client.put(url, content=encoded, headers={"Content-Type": content_type})
+                if response.status_code in (403, 405):
+                    response = await client.post(url, content=encoded, headers={"Content-Type": content_type})
             if not response.is_success:
                 raise MekoError(f"Knowledge upload failed ({response.status_code})")
-        return {"document_id": res.data.get("document_id"), "sha256": sha256_hex(encoded)}
+        doc_key = res.data.get("document_key") or res.data.get("key")
+        status_info: dict[str, Any] = {}
+        if doc_key and poll_timeout_s > 0:
+            deadline = time.monotonic() + poll_timeout_s
+            while time.monotonic() < deadline:
+                st = await _call_read_with_retry(
+                    self._transport,
+                    "knowledgebase_document_status",
+                    {"datapack_id": dp_id, "conversation_id": conv_id, "document_key": str(doc_key)},
+                    extra_secrets=self._secrets,
+                )
+                status_info = redact_mapping(st.data, self._secrets)
+                state = str(
+                    st.data.get("status")
+                    or st.data.get("state")
+                    or st.data.get("indexing_status")
+                    or st.data.get("processing_status")
+                    or (st.data.get("document") or {}).get("status")
+                    or ""
+                ).lower()
+                if state in ("indexed", "completed", "complete", "processed", "ready", "active", "done", "failed", "error"):
+                    break
+                if st.data.get("indexed") is True or st.data.get("chunk_count", 0) > 0:
+                    break
+                await asyncio.sleep(2.0)
+        return {
+            "document_id": res.data.get("document_id") or status_info.get("document_id"),
+            "document_key": doc_key,
+            "status": (
+                status_info.get("status")
+                or status_info.get("state")
+                or status_info.get("indexing_status")
+                or status_info.get("processing_status")
+            ),
+            "sha256": sha256_hex(encoded),
+        }
 
     async def conversation_create(self, *, title: str, metadata: Mapping[str, Any]) -> str:
         dp_id = self.datapack_id("ops")
-        safe_meta = redact_mapping(dict(metadata), self._secrets)
         res = await self._write_once(
             "conversation_create",
-            {"datapack_id": dp_id, "title": redact_text(title, self._secrets), "metadata": safe_meta},
+            {
+                "datapack_id": dp_id,
+                "title": redact_text(title, self._secrets),
+                "metadata": self._meta_str(metadata),
+            },
         )
         conv_id = str(res.data.get("conversation_id") or res.data.get("id") or "")
         if not conv_id:
             raise MekoError("conversation_create did not return conversation_id")
+        if self._conversation_id is None:
+            self._conversation_id = conv_id
         return conv_id
 
     async def conversation_add_message(
@@ -436,7 +532,7 @@ class OwnerMekoAdapter:
                 "conversation_id": conversation_id,
                 "input": role,
                 "output": redact_text(redacted_summary, self._secrets),
-                "metadata": redact_mapping(dict(metadata), self._secrets),
+                "metadata": self._meta_str(metadata),
             },
         )
         return redact_mapping(res.data, self._secrets)
@@ -456,25 +552,28 @@ class OwnerMekoAdapter:
         *,
         index_entry: str,
         metadata: Mapping[str, Any],
+        conversation_id: str | None = None,
     ) -> dict[str, Any]:
         self.quota.consume(memory_adds=1)
         dp_id = self.datapack_id("ops")
+        conv_id = await self.ensure_conversation_id(conversation_id)
         added = await self._write_once(
             "memory_add",
             {
                 "datapack_id": dp_id,
+                "conversation_id": conv_id,
                 "text": redact_text(index_entry, self._secrets),
-                "metadata": redact_mapping(dict(metadata), self._secrets),
+                "metadata": self._meta_str(metadata),
             },
         )
         entries = added.data.get("results") or added.data.get("memories") or []
-        first = entries[0] if len(entries) == 1 and isinstance(entries[0],dict) else {}
+        first = entries[0] if len(entries) == 1 and isinstance(entries[0], dict) else {}
         memory_id = str(added.data.get("memory_id") or added.data.get("id") or first.get("id") or first.get("memory_id") or "")
         if not memory_id:
-            raise MekoError("memory_add did not return a memory_id")
+            raise MekoError(f"memory_add did not return a memory_id: {redact_mapping(added.data, self._secrets)}")
         promoted = await self._write_once(
             "memory_promote",
-            {"datapack_id": dp_id, "memory_ids": [memory_id]},
+            {"datapack_id": dp_id, "conversation_id": conv_id, "memory_ids": [memory_id]},
         )
         return {
             "memory_id": memory_id,
@@ -506,28 +605,62 @@ class OwnerMekoAdapter:
         )
         return redact_mapping(res.data, self._secrets)
 
-    async def knowledgebase_search(self, *, datapack: str, query: str, top_k: int = 5) -> list[dict[str, Any]]:
+    async def knowledgebase_search(
+        self,
+        *,
+        datapack: str,
+        query: str,
+        top_k: int = 5,
+        conversation_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         self.quota.consume(kb_searches=1)
         dp_id = self.datapack_id(datapack)
+        conv_id = await self.ensure_conversation_id(conversation_id)
         res = await _call_read_with_retry(
             self._transport,
             "knowledgebase_search",
-            {"datapack_id": dp_id, "query": query, "limit": int(top_k)},
+            {"datapack_id": dp_id, "conversation_id": conv_id, "query": query, "limit": int(top_k)},
             extra_secrets=self._secrets,
         )
         results = res.data.get("results") or res.data.get("hits") or res.data.get("documents") or []
         return list(results)
 
-    async def context_search_probe(self, *, datapack: str, query: str) -> ToolCallResult:
+    async def context_search_probe(
+        self,
+        *,
+        datapack: str,
+        query: str,
+        conversation_id: str | None = None,
+    ) -> ToolCallResult:
         """Scoped diagnostic probe only (never used for agent runtime context)."""
         self.quota.consume(memory_searches=1)
         dp_id = self.datapack_id(datapack)
+        conv_id = await self.ensure_conversation_id(conversation_id)
         return await _call_read_with_retry(
             self._transport,
             "context_search",
-            {"datapack_id": dp_id, "query": query},
+            {"datapack_id": dp_id, "conversation_id": conv_id, "query": query},
             extra_secrets=self._secrets,
         )
+
+    async def set_datapack_search_opt_out(
+        self,
+        *,
+        datapack: str,
+        opt_out: bool,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        dp_id = self.datapack_id(datapack)
+        conv_id = await self.ensure_conversation_id(conversation_id)
+        res = await self._write_once(
+            "datapack_update",
+            {
+                "datapack_id": dp_id,
+                "conversation_id": conv_id,
+                "conversation_search_opt_out": bool(opt_out),
+            },
+        )
+        return redact_mapping(res.data, self._secrets)
 
     async def poll_promoted_rule(
         self,
@@ -564,6 +697,7 @@ class RestrictedMekoAdapter:
         transport: MekoTransport,
         settings: Settings,
         quota: FreeTierQuotaTracker | None = None,
+        conversation_id: str | None = None,
     ) -> None:
         self._transport = transport
         self._settings = settings
@@ -574,13 +708,26 @@ class RestrictedMekoAdapter:
             "ops": settings.meko_ops_datapack_id,
         }
         self._raw_datapack_id = settings.meko_raw_datapack_id
+        self._conversation_id = conversation_id
+
+    def set_conversation_id(self, conversation_id: str) -> None:
+        self._conversation_id = conversation_id
+
+    def _conv_id(self, conversation_id: str | None = None) -> str:
+        cid = conversation_id or self._conversation_id
+        if not cid:
+            raise MekoError("RestrictedMekoAdapter requires a conversation_id")
+        return cid
 
     async def list_tools(self):
         return await self._transport.list_tools()
 
-    async def raw_artifact_denied(self, key):
+    async def raw_artifact_denied(self, key: str, *, conversation_id: str | None = None) -> bool:
         result = await self._transport.call_tool("artifact_get", {
-            "datapack_id": self._raw_datapack_id, "content_hash":key})
+            "datapack_id": self._raw_datapack_id,
+            "conversation_id": self._conv_id(conversation_id),
+            "content_hash": key,
+        })
         return result.is_error and _is_access_denied(result)
 
     def _resolve_allowed_datapack(self, datapack: str) -> str:
@@ -598,6 +745,7 @@ class RestrictedMekoAdapter:
         remote_key: str,
         expected_local_sha256: str,
         authorized_trace_hashes: set[str],
+        conversation_id: str | None = None,
     ) -> bytes:
         dp_id = self._resolve_allowed_datapack(datapack)
         if not is_sha256_hex(expected_local_sha256):
@@ -609,7 +757,11 @@ class RestrictedMekoAdapter:
         res = await _call_read_with_retry(
             self._transport,
             "artifact_get",
-            {"datapack_id": dp_id, "content_hash": remote_key},
+            {
+                "datapack_id": dp_id,
+                "conversation_id": self._conv_id(conversation_id),
+                "content_hash": remote_key,
+            },
             extra_secrets=self._secrets,
         )
         b64 = res.data.get("content_base64")
@@ -630,13 +782,19 @@ class RestrictedMekoAdapter:
         query: str,
         policy: ApprovedKnowledgeFilter,
         top_k: int = 5,
+        conversation_id: str | None = None,
     ) -> list[dict[str, Any]]:
         dp_id = self._resolve_allowed_datapack(datapack)
         self.quota.consume(kb_searches=1)
         res = await _call_read_with_retry(
             self._transport,
             "knowledgebase_search",
-            {"datapack_id": dp_id, "query": query, "limit": int(top_k)},
+            {
+                "datapack_id": dp_id,
+                "conversation_id": self._conv_id(conversation_id),
+                "query": query,
+                "limit": int(top_k),
+            },
             extra_secrets=self._secrets,
         )
         hits = res.data.get("results") or res.data.get("hits") or res.data.get("documents") or []
@@ -652,13 +810,17 @@ class RestrictedMekoAdapter:
     async def memory_delete_forbidden(self, *_args, **_kwargs) -> None:
         raise MekoAccessDeniedError("Restricted adapter cannot delete memory")
 
-    async def probe_raw_denial_live(self, *, query: str) -> dict[str, Any]:
+    async def probe_raw_denial_live(self, *, query: str, conversation_id: str | None = None) -> dict[str, Any]:
         """Intentionally attempt server-side raw read ONLY for SPK-02 verification."""
         if not self._raw_datapack_id:
             raise MekoError("MEKO_RAW_DATAPACK_ID is not configured")
         res = await self._transport.call_tool(
             "context_search",
-            {"datapack_id": self._raw_datapack_id, "query": query},
+            {
+                "datapack_id": self._raw_datapack_id,
+                "conversation_id": self._conv_id(conversation_id),
+                "query": query,
+            },
         )
         denied = res.is_error and _is_access_denied(res)
         return {

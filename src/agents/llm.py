@@ -1,6 +1,7 @@
 """Stateless OpenAI-compatible LLM client with schema validation, one repair attempt, and caching."""
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
@@ -77,9 +78,16 @@ class StatelessModelClient:
             data = await self._http_post_fn(f"{self._base_url}/chat/completions", headers=headers, json=payload)
         else:
             async with httpx.AsyncClient(timeout=self._timeout_s) as client:
-                resp = await client.post(f"{self._base_url}/chat/completions", headers=headers, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
+                for attempt in range(3):
+                    resp = await client.post(f"{self._base_url}/chat/completions", headers=headers, json=payload)
+                    if resp.status_code in (429, 502, 503, 504) and attempt < 2:
+                        retry_after = resp.headers.get("Retry-After")
+                        wait_s = float(retry_after) if retry_after and retry_after.isdigit() else float(2 ** attempt)
+                        await asyncio.sleep(max(0.0, min(wait_s, 10.0)))
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
 
         choices = data.get("choices") or []
         content = str(choices[0]["message"]["content"]) if choices else ""
@@ -120,7 +128,7 @@ class StatelessModelClient:
             repair_prompt = (
                 f"{user_prompt}\n\n"
                 f"Your previous output failed strict schema validation: {err_msg}. "
-                f"Return ONLY valid JSON conforming to the schema, or [] / null to abstain."
+                f"Return ONLY a valid JSON object conforming to the schema; use its empty wrapper value to abstain."
             )
             raw2, in2, out2, p_hash2, hit2 = await self._complete_raw(system_prompt, repair_prompt)
             try:

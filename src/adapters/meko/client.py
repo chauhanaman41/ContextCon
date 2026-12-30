@@ -101,16 +101,29 @@ class StreamableHttpMekoTransport:
                         pass
 
         is_error = bool(getattr(result, "isError", False))
-        raw_err = "\n".join(texts)[:1500] if is_error else None
+        # Meko MCP v3.2.4 may return application errors as JSON {"error": ...} with isError=False.
+        if not is_error and structured and structured.get("error"):
+            is_error = True
+        raw_err = (
+            ("\n".join(texts)[:1500] if texts else json.dumps(structured, default=str)[:1500])
+            if is_error
+            else None
+        )
         status_code: int | None = None
         if is_error and raw_err:
+            lowered = raw_err.lower()
+            err_code = str(structured.get("error", "")).lower() if structured else ""
             m = _STATUS_RE.search(raw_err)
             if m:
                 status_code = int(m.group(1))
-            elif "read_only_access" in raw_err.lower() or "forbidden" in raw_err.lower():
+            elif any(tok in err_code or tok in lowered for tok in ("read_only_access", "forbidden", "access_denied", "permission_denied")):
                 status_code = 403
-            elif "quota_exceeded" in raw_err.lower():
+            elif "quota_exceeded" in err_code or "quota_exceeded" in lowered:
                 status_code = 402
+            elif "not_found" in err_code:
+                status_code = 404
+            elif "conversation_id_required" in err_code:
+                status_code = 422
         return ToolCallResult(
             tool_name=name,
             data=structured,

@@ -93,6 +93,7 @@ class Settings:
     model_api_key: str = field(repr=False)
     meko_manifest_key: str = ""
     allowed_origin: str = "http://localhost:3000"
+    guard_wall_ms: int = 800
 
     @classmethod
     def from_env(
@@ -115,6 +116,8 @@ class Settings:
 
         port_raw = get("MEKO_AMP_WRITER_PORT")
         port_val = int(port_raw) if port_raw.isdigit() else None
+        wall_raw = get("QH_GUARD_WALL_MS", "800")
+        wall_val = max(800, min(10_000, int(wall_raw))) if wall_raw.isdigit() else 800
 
         return cls(
             qh_mode=get("QH_MODE", "meko_cloud"),
@@ -142,6 +145,7 @@ class Settings:
             model_id=get("MODEL_ID"),
             model_api_key=get("MODEL_API_KEY"),
             allowed_origin=get("QH_ALLOWED_ORIGIN", "http://localhost:3000"),
+            guard_wall_ms=wall_val,
         )
 
     def secret_values(self) -> tuple[str, ...]:

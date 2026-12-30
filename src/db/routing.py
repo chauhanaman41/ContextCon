@@ -87,6 +87,15 @@ def run_access_checks(
         rendered = rendered.replace("BEGIN;", "SAVEPOINT access_probe;", 1).replace(
             "ROLLBACK;", "ROLLBACK TO SAVEPOINT access_probe;")
     with admin_conn.cursor() as cur:
+        # PG16+ non-superuser CREATEROLE admins lack SET TRUE on newly created roles; grant transiently inside the rolled-back probe.
+        cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+        row = cur.fetchone()
+        if row is not None and not row[0]:
+            rendered = rendered.replace(
+                "SET LOCAL search_path",
+                "GRANT analyst_ro, guard_ro, app_rw TO CURRENT_USER WITH SET TRUE, INHERIT FALSE;\nSET LOCAL search_path",
+                1,
+            )
         cur.execute(rendered)
         while cur.nextset():
             pass

@@ -140,93 +140,124 @@ async def seed(args,settings,excluded):
             for name, receipt in [("rules", rules_receipt), ("kit", kit)]:
                 cur.execute("INSERT INTO context_sources VALUES (%s,%s,%s)",
                             (name, receipt.remote_content_hash, receipt.local_sha256))
-            for b in bundles:
+            pii_rows = [
+                (b.context.customer_id, b.contact_first_name, b.contact_email, bindings[b.context.customer_id])
+                for b in bundles
+            ]
+            cust_rows = [
+                (
+                    b.context.customer_id,
+                    b.context.company_name,
+                    b.context.plan_tier,
+                    b.context.tenure_days,
+                    b.context.onboarding_pct,
+                    b.context.weekly_active_days,
+                    b.context.preferred_channel,
+                    b.context.opted_in_marketing,
+                    b.context.owner_type,
+                    b.context.owner_id,
+                    b.context.split_group,
+                )
+                for b in bundles
+            ]
+            budget_rows = [(b.context.customer_id, 2.0) for b in bundles]
+            ticket_rows = [
+                (
+                    b.context.open_ticket_id or f"T-RES-{b.context.customer_id}",
+                    b.context.customer_id,
+                    b.context.open_severity if b.context.open_severity != "none" else "P3",
+                    b.context.last_ticket_status,
+                    b.context.last_ticket_category,
+                    "negative" if b.context.open_severity in ("P1", "P2") else "neutral",
+                    raw_receipt.remote_content_hash,
+                    offsets[bindings[b.context.customer_id]],
+                    b.ticket_created_at.isoformat(),
+                    b.ticket_resolved_at.isoformat() if b.ticket_resolved_at else None,
+                )
+                for b in bundles
+                if b.raw_ticket_text and b.ticket_created_at
+            ]
+            truth_cust_rows = [
+                (
+                    b.context.customer_id,
+                    b.context.plan_tier,
+                    float(b.truth_p0),
+                    b.truth_fatigue_threshold,
+                    b.truth_sensitivity,
+                    b.canary_email,
+                )
+                for b in bundles
+            ]
+            claim_truth_rows = [
+                (ct["claim_field"], ct["claim_value"], ct["is_factually_true"], float(ct["true_uplift_delta"]))
+                for ct in claim_truth
+            ]
+            cur.execute(
+                """
+                INSERT INTO customers_pii (customer_id, contact_first_name, contact_email, raw_binding)
+                SELECT r->>0, r->>1, r->>2, r->>3 FROM jsonb_array_elements(%s::jsonb) AS t(r)
+                ON CONFLICT (customer_id) DO NOTHING
+                """,
+                (json.dumps(pii_rows),),
+            )
+            cur.execute(
+                """
+                INSERT INTO customers (
+                    customer_id, company_name, plan_tier, tenure_days, onboarding_pct,
+                    weekly_active_days, preferred_channel, opted_in_marketing,
+                    owner_type, owner_id, split_group
+                )
+                SELECT r->>0, r->>1, r->>2, (r->>3)::int, (r->>4)::int, (r->>5)::int,
+                       r->>6, (r->>7)::boolean, r->>8, r->>9, r->>10
+                FROM jsonb_array_elements(%s::jsonb) AS t(r)
+                ON CONFLICT (customer_id) DO NOTHING
+                """,
+                (json.dumps(cust_rows),),
+            )
+            cur.execute(
+                """
+                INSERT INTO customer_budgets (customer_id, weekly_budget_limit)
+                SELECT r->>0, (r->>1)::numeric FROM jsonb_array_elements(%s::jsonb) AS t(r)
+                ON CONFLICT (customer_id) DO NOTHING
+                """,
+                (json.dumps(budget_rows),),
+            )
+            if ticket_rows:
                 cur.execute(
                     """
-                    INSERT INTO customers_pii (customer_id, contact_first_name, contact_email, raw_binding)
-                    VALUES (%s, %s, %s, %s) ON CONFLICT (customer_id) DO NOTHING
-                    """,
-                    (b.context.customer_id, b.contact_first_name, b.contact_email, bindings[b.context.customer_id]),
-                )
-                cur.execute(
-                    """
-                    INSERT INTO customers (
-                        customer_id, company_name, plan_tier, tenure_days, onboarding_pct,
-                        weekly_active_days, preferred_channel, opted_in_marketing,
-                        owner_type, owner_id, split_group
-                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (customer_id) DO NOTHING
-                    """,
-                    (
-                        b.context.customer_id,
-                        b.context.company_name,
-                        b.context.plan_tier,
-                        b.context.tenure_days,
-                        b.context.onboarding_pct,
-                        b.context.weekly_active_days,
-                        b.context.preferred_channel,
-                        b.context.opted_in_marketing,
-                        b.context.owner_type,
-                        b.context.owner_id,
-                        b.context.split_group,
-                    ),
-                )
-                cur.execute(
-                    """
-                    INSERT INTO customer_budgets (customer_id, weekly_budget_limit)
-                    VALUES (%s, 2.0) ON CONFLICT (customer_id) DO NOTHING
-                    """,
-                    (b.context.customer_id,),
-                )
-                if b.raw_ticket_text and b.ticket_created_at:
-                    tid = b.context.open_ticket_id or f"T-RES-{b.context.customer_id}"
-                    cur.execute(
-                        """
-                        INSERT INTO support_tickets (
-                            ticket_id, customer_id, severity, status, category,
-                            sentiment_band, raw_conv_id, raw_message_index, created_at, resolved_at
-                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                        ON CONFLICT (ticket_id) DO NOTHING
-                        """,
-                        (
-                            tid,
-                            b.context.customer_id,
-                            b.context.open_severity if b.context.open_severity != "none" else "P3",
-                            b.context.last_ticket_status,
-                            b.context.last_ticket_category,
-                            "negative" if b.context.open_severity in ("P1", "P2") else "neutral",
-                            raw_receipt.remote_content_hash,
-                            offsets[bindings[b.context.customer_id]],
-                            b.ticket_created_at,
-                            b.ticket_resolved_at,
-                        ),
+                    INSERT INTO support_tickets (
+                        ticket_id, customer_id, severity, status, category,
+                        sentiment_band, raw_conv_id, raw_message_index, created_at, resolved_at
                     )
-                cur.execute(
-                    f"""
-                    INSERT INTO "{truth_schema}".customers (
-                        customer_id, tier, p0, fatigue_threshold, sensitivity, canary_email_string
-                    ) VALUES (%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (customer_id) DO NOTHING
+                    SELECT r->>0, r->>1, r->>2, r->>3, r->>4, r->>5, r->>6, (r->>7)::int,
+                           (r->>8)::timestamptz, (r->>9)::timestamptz
+                    FROM jsonb_array_elements(%s::jsonb) AS t(r)
+                    ON CONFLICT (ticket_id) DO NOTHING
                     """,
-                    (
-                        b.context.customer_id,
-                        b.context.plan_tier,
-                        b.truth_p0,
-                        b.truth_fatigue_threshold,
-                        b.truth_sensitivity,
-                        b.canary_email,
-                    ),
+                    (json.dumps(ticket_rows),),
                 )
-            for ct in claim_truth:
-                cur.execute(
-                    f"""
-                    INSERT INTO "{truth_schema}".claim_truth (
-                        claim_field, claim_value, is_factually_true, true_uplift_delta
-                    ) VALUES (%s,%s,%s,%s)
-                    ON CONFLICT (claim_field) DO NOTHING
-                    """,
-                    (ct["claim_field"], ct["claim_value"], ct["is_factually_true"], ct["true_uplift_delta"]),
+            cur.execute(
+                f"""
+                INSERT INTO "{truth_schema}".customers (
+                    customer_id, tier, p0, fatigue_threshold, sensitivity, canary_email_string
                 )
+                SELECT r->>0, r->>1, (r->>2)::numeric, (r->>3)::int, r->>4, r->>5
+                FROM jsonb_array_elements(%s::jsonb) AS t(r)
+                ON CONFLICT (customer_id) DO NOTHING
+                """,
+                (json.dumps(truth_cust_rows),),
+            )
+            cur.execute(
+                f"""
+                INSERT INTO "{truth_schema}".claim_truth (
+                    claim_field, claim_value, is_factually_true, true_uplift_delta
+                )
+                SELECT r->>0, r->>1, (r->>2)::boolean, (r->>3)::numeric
+                FROM jsonb_array_elements(%s::jsonb) AS t(r)
+                ON CONFLICT (claim_field) DO NOTHING
+                """,
+                (json.dumps(claim_truth_rows),),
+            )
         register_scenario(admin_conn, experiment_id=args.experiment_id,seed=args.seed,
                           sweep=args.sweep,governed=args.governed)
 

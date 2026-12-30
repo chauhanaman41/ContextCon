@@ -43,13 +43,17 @@ async def run_bidder_agent(
     }
 
     def _validate(obj: Any) -> list[dict[str, Any]]:
-        if not isinstance(obj, list):
-            raise ContractValidationError("Bidder output must be a JSON array ([] or [proposal])")
-        if len(obj) > 1:
+        if isinstance(obj, dict) and set(obj.keys()) == {"proposals"} and isinstance(obj["proposals"], list):
+            items = obj["proposals"]
+        elif isinstance(obj, list):
+            items = obj
+        else:
+            raise ContractValidationError("Bidder output must be {\"proposals\": []} or {\"proposals\": [proposal]}")
+        if len(items) > 1:
             raise ContractValidationError("Bidder may return zero or one proposal per cohort")
-        if len(obj) == 0:
+        if len(items) == 0:
             return []
-        return [validate_bid_proposal(obj[0], caller_agent_id=agent_id)]
+        return [validate_bid_proposal(items[0], caller_agent_id=agent_id)]
 
     return await model.generate_validated_json(
         system_prompt=sys_prompt,
@@ -76,8 +80,12 @@ async def run_analyst_agent(
     def _validate(obj: Any) -> dict[str, Any] | None:
         if obj is None:
             return None
+        if isinstance(obj, dict) and set(obj.keys()) == {"candidate"}:
+            obj = obj["candidate"]
+            if obj is None:
+                return None
         if not isinstance(obj, dict) or set(obj.keys()) != {"rule", "ruled_out"}:
-            raise ContractValidationError("Analyst output must be null or {rule, ruled_out}")
+            raise ContractValidationError("Analyst output must be {\"candidate\": null} or {\"candidate\": {\"rule\": ..., \"ruled_out\": ...}}")
         rule = obj["rule"]
         if not isinstance(rule, dict) or not {"condition", "action", "scope"}.issubset(rule.keys()):
             raise ContractValidationError("Analyst rule missing condition/action/scope")
