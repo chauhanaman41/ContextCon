@@ -62,7 +62,7 @@ def probability(customer, bid, effects, prior, fatigue):
     field = fields[customer["sensitivity"]]
     matched = bool(bid and any(c["claim_field"] == field for c in bid["claims"]))
     return compute_conversion_probability(
-        p0=float(customer["p0"]), channel=bid["channel"] if bid else None,
+        preferred_channel=customer.get("preferred_channel"),p0=float(customer["p0"]), channel=bid["channel"] if bid else None,
         bid_matches_sensitivity=matched, delta_claim=float(effects.get(field, 0)),
         lambda_fatigue=fatigue, cadence_touches=int(prior) + int(bool(bid)),
         fatigue_threshold=customer["fatigue_threshold"], dispatched=bool(bid))

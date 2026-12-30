@@ -5,6 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
+from src.domain.guardrails import copy_risk
 from src.domain.canonical import bid_id_for, message_ref_for
 from src.domain.models import (
     BOOST_PRIORITY_DELTA,
@@ -53,7 +54,9 @@ def evaluate_claim(
                 f"Blocked by Grounding Gate: claim {claim.claim_id} on field "
                 f"{claim.claim_field} failed verification against source {claim.source_ref}."
             )
-        if rule.claim_field != claim.claim_field:
+        required_operator = {"max_discount_pct":"<=", "sla_uptime_pct":">=", "onboarding_hours":"<="}
+        if (rule.claim_field != claim.claim_field or
+                claim.operator not in ("==",required_operator.get(claim.claim_field))):
             return False, (
                 f"Blocked by Grounding Gate: claim {claim.claim_id} on field "
                 f"{claim.claim_field} failed verification against source {claim.source_ref}."
@@ -68,6 +71,8 @@ def evaluate_claim(
         if (
             claim.numeric_value is None
             or rule.numeric_value is None
+            or claim.numeric_value < 0
+            or (claim.unit=="pct" and claim.numeric_value>100)
             or claim.unit != rule.unit
             or not _compare_numeric(rule.numeric_value, claim.operator, claim.numeric_value)
         ):
@@ -255,6 +260,7 @@ def arbitrate_customer(
     enforce_holdout: bool = True,
     enforce_ownership: bool = True,
     enforce_policy: bool = True,
+    tie_scope: str | None = None,
 ) -> CustomerArbitrationResult:
     """Deterministically rank bids for one customer and emit exact FR-06 codes."""
     decisions: list[BidDecision] = []
@@ -316,6 +322,9 @@ def arbitrate_customer(
                 if not ok:
                     failed_claim = (claim.claim_id, claim.claim_field, reason or "ungrounded")
                     break
+            risk = copy_risk(bid.subject,bid.body,bid.claims)
+            if risk and not failed_claim:
+                failed_claim = ("COPY","message",risk)
             if failed_claim is not None:
                 decisions.append(
                     BidDecision(
@@ -462,7 +471,7 @@ def arbitrate_customer(
     # 9. Sort: Score desc, expected_value desc, bid_id asc
     ranked = sorted(
         eligible,
-        key=lambda b: (-b.score, -b.expected_value, b.bid_id),
+        key=lambda b: (-b.score, -b.expected_value, bid_id_for(tie_scope,b.customer_id,b.agent_id) if tie_scope else b.bid_id),
     )
     winner = ranked[0]
     decisions.append(

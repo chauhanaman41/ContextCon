@@ -1,0 +1,28 @@
+{
+  "source": "Supplied seed 101 integration report, simulated historical run",
+  "run": "run-a9e41154ca0bd50fd8a3675539e26d3c",
+  "protocol": "Independent model calls per arm. Exploratory only.",
+  "memoryOn": {
+    "converted": 28,
+    "n": 450
+  },
+  "memoryOff": {
+    "converted": 29,
+    "n": 450
+  },
+  "holdout": {
+    "converted": 7,
+    "n": 50
+  },
+  "governedTokens": 12823,
+  "baselineTokens": 26505,
+  "segments": {
+    "activation": 177,
+    "reengagement": 90,
+    "expansion": 50,
+    "post_resolution": 49
+  },
+  "applied": 359,
+  "changed": 266,
+  "interpretation": "Negative observed differences. No causal or multi-seed conclusion."
+}

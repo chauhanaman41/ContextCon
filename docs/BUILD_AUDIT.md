@@ -1,6 +1,24 @@
 # Quiet Hours implementation and live integration audit
 
-## Decision
+## CRM planning revision
+
+The [workspace guide](WORKSPACE.md) covers deployment, agent credentials, role grants, observed results and the safety boundary. This revision has not been deployed to the AMP writer or rerun against Meko. The following live integration record belongs to the earlier build.
+
+| Review finding | Change and interpretation |
+| --- | --- |
+| Negative results | The results page and downloadable [report](../reports/seed-101.json) retain 28/450 ON vs 29/450 OFF and 7/50 holdout. No positive effect is established. |
+| Statistical power | CRM uses observed per-account results with sample sizes and Wilson intervals. Approval requires support and separation. The lab bootstrap score is descriptive and does not establish causal confidence. |
+| Simulator assumptions | New synthetic cohorts have explicit preference effects (+2 percentage points for a match and −1 for mismatch), nonnegative true-claim draws and zero claim benefit for unsupported offers. These are sensitivity assumptions only. |
+| Confounded arms | The revised lab reuses OFF proposals by verified artifact hash, freezes tie resolution by parent, checks paired hashes and isolates earlier results. ON reuses the generation cost as an attributed cost. |
+| Model scoring | Lifecycle fit and channel preference supply deterministic utility. Model values cannot increase the score. |
+| Brand enforcement | Subject and body checks block common undeclared offers, percentages, hours, SSO and SLA claims. CRM limits copy to reviewed templates plus policy checks. General prose matching remains heuristic. |
+| Meko | CRM requires distinct specialist credentials and reads approved brand text, agent inputs and indexed lessons through Meko. AMP keeps scope, revocation and access records. |
+| Team | Research, segmentation, copy and channel agents make bounded model selections over aggregates. Deterministic analytics evaluates observed outcomes. |
+| Visibility | New landing page, role onboarding, downloadable CSV and evidence pages replace the placeholder experience. |
+
+The revised build passed 81 selected offline checks including ten workspace tests, Python compilation, TypeScript validation and a Next.js production build. Browser checks exercised the hero carousel, display name field and role selection. No live service or production database changes were performed during this revision. The original lab remains synthetic. Do not merge independent-model and frozen runs or attribute the new behavior to the previous live checks.
+
+## Historical integration decision
 
 **Full live end-to-end integration testing on Meko Cloud MCP v3.2.4, AMP PostgreSQL 19.0 (`verify-full` TLS), `gemini-3.5-flash-lite`, FastAPI, and the Next.js production proxy is complete for seed `101` (both governed `nominal` and isolated ungoverned `baseline`).** All **10 Day-0 deployment checks (`SPK-01..SPK-10`)** passed live, **17 / 17 direct-DSN AMP RBAC checks** passed (`sqlstate: 42501` on every forbidden query), Cycle 1 → human approval (`L-01`) → Meko promotion → Cycle 2 Memory-OFF vs Memory-ON → E1/E2/E3/E4 comparison → Meko artifact publication → `/history` replay all completed live with **0 pending journal entries**. **11 real bugs** were discovered and fixed during testing.
 

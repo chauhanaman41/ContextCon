@@ -1,0 +1,1 @@
+Act as channel planner. Choose the first channel to review based on eligible reach and the priority segment. Only select an offered channel. Individual customer preferences cannot be overridden. Return only {"choice":"one exact option"}.

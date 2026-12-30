@@ -88,6 +88,8 @@ def collect(conn,cfg,experiment,seeds):
             cohort = cohort or cell["cohort"]
             if cohort!=cell["cohort"]:
                 raise ValueError("Paired arms have different customer assignments")
+            if any(x and x["details"].get("protocol")!="frozen-v2" for x in (cell,baseline)):
+                raise ValueError("Historical independent-model runs require a separate experiment ID")
             row = {"children":cell["details"]["children"],"reviews":cell["details"]["reviews"],
                    "rates":cell["details"]["rates"],"learning_status":cell["details"]["learning_status"],"seed":seed,"sweep":name,"run_id":cell["run_id"],
                    "e1_learning_lift":cell["details"]["learning_lift"],
@@ -163,7 +165,7 @@ async def _main(args):
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--experiment-id",default="exp-p0")
+    parser.add_argument("--experiment-id",default="exp-frozen-v2")
     parser.add_argument("--seeds",default="")
     parser.add_argument("--out")
     parser.add_argument("--confirm-live",action="store_true")

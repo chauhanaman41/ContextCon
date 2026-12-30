@@ -26,9 +26,9 @@ export function DocsViewer({ docs }: { docs: DocEntry[] }) {
     <div className="mx-auto grid max-w-7xl gap-6 px-4 py-8 sm:px-6 lg:grid-cols-[260px_1fr]">
       <aside className="space-y-5 lg:sticky lg:top-20 lg:self-start">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Documentation</h1>
+          <h1 className="text-lg font-semibold tracking-tight">Field guide</h1>
           <p className="text-xs text-muted-foreground">
-            Live Markdown sources read directly from the repository.
+            Workspace setup, campaign rules and technical references.
           </p>
         </div>
 

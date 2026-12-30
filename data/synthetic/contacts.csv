@@ -1,0 +1,9 @@
+account,stage,preferred,contacts,consent,ticket,owner
+AC101,activation,email,0,yes,none,direct
+AC102,reengagement,in_app_badge,1,yes,none,direct
+AC103,expansion,email,1,yes,P1,direct
+AC104,post_resolution,email,0,yes,resolved,direct
+AC105,expansion,sms_push,0,yes,none,partner
+AC106,reengagement,email,0,no,none,direct
+AC107,expansion,email,0,yes,none,direct
+AC108,activation,email,3,yes,none,direct

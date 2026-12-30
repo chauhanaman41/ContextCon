@@ -94,6 +94,8 @@ class Settings:
     meko_manifest_key: str = ""
     allowed_origin: str = "http://localhost:3000"
     guard_wall_ms: int = 800
+    workspace_roles: tuple[str,...] = ()
+    agent_keys: dict[str,str] = field(default_factory=dict,repr=False)
 
     @classmethod
     def from_env(
@@ -124,6 +126,10 @@ class Settings:
             meko_api_url=get("MEKO_API_URL", "https://mcp.mekodata.ai/mcp"),
             meko_owner_api_key=get("MEKO_OWNER_API_KEY"),
             meko_agents_api_key=get("MEKO_AGENTS_API_KEY"),
+            workspace_roles=tuple(x.strip() for x in get("QH_WORKSPACE_ROLES").split(",") if x.strip()),
+            agent_keys={name:get("MEKO_"+name.upper()+"_KEY") for name in (
+                "research","segmentation","copy","channel","analytics","promo_agent","winback_agent",
+                "support_nurture_agent","onboarding_agent","analyst_agent")},
             meko_brand_datapack_id=get("MEKO_BRAND_DATAPACK_ID"),
             meko_raw_datapack_id=get("MEKO_RAW_DATAPACK_ID"),
             meko_ops_datapack_id=get("MEKO_OPS_DATAPACK_ID"),
@@ -154,6 +160,7 @@ class Settings:
             for v in (
                 self.meko_owner_api_key,
                 self.meko_agents_api_key,
+                *self.agent_keys.values(),
                 self.amp_postgres_dsn,
                 self.analyst_dsn,
                 self.guard_dsn,

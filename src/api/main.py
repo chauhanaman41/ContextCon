@@ -375,7 +375,7 @@ def create_app(
                         """
                         SELECT event_id, run_id, kind, details, occurred_at
                         FROM run_events
-                        WHERE run_id = %s AND kind NOT IN ('IDEMPOTENCY_RECORD','COUNTERFACTUAL','ARM_MEASUREMENT') AND event_id > %s
+                        WHERE run_id = %s AND kind NOT IN ('IDEMPOTENCY_RECORD','COUNTERFACTUAL','ARM_MEASUREMENT','PAIR_INPUT') AND event_id > %s
                         ORDER BY event_id ASC
                         LIMIT 200
                         """,
@@ -602,6 +602,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="Document not found")
         return {"slug": slug.lower(), "filename": path.name, "markdown": path.read_text(encoding="utf-8")}
 
+    from src.services.workspace import install
+    install(app,cfg,router,_require_operator,_require_idempotency_key)
     return app
 
 

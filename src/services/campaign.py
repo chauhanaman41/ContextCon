@@ -13,6 +13,7 @@ from src.adapters.meko.adapter import ApprovedKnowledgeFilter
 from src.agents.llm import StatelessModelClient
 from src.agents.workflows import load_prompt_version
 from src.config import REPO_ROOT
+from src.domain.guardrails import priority, copy_risk
 from src.domain.arbiter import apply_active_lessons, arbitrate_customer, expand_proposal
 from src.services.recovery import Journal, PendingWrite
 from src.simulation.experiments import SWEEPS, false_claim
@@ -35,6 +36,18 @@ class Campaign:
         self.reader = RestrictedMekoAdapter(transport(cfg.meko_agents_api_key), cfg, quota=self.owner.quota)
         self.model = StatelessModelClient(base_url=cfg.model_base_url, api_key=cfg.model_api_key,
                                           model_id=cfg.model_id)
+
+    def reader_for(self, agent, conversation, *, required=False):
+        key = self.cfg.agent_keys.get(agent)
+        if not key and not required and agent not in BIDDING_AGENT_VALUES and agent!="analyst_agent":
+            return self.reader
+        if (not key or key in (self.cfg.meko_owner_api_key,self.cfg.meko_agents_api_key)
+                or list(self.cfg.agent_keys.values()).count(key)!=1):
+            raise RuntimeError("Missing or reused agent credential")
+        reader = RestrictedMekoAdapter(StreamableHttpMekoTransport(self.cfg.meko_api_url,key),
+                                       self.cfg, quota=self.owner.quota)
+        reader.set_conversation_id(conversation)
+        return reader
 
     async def verify(self):
         cfg = self.cfg
@@ -101,7 +114,8 @@ class Campaign:
         if not row:
             raise PermissionError("Untraced artifact")
         pack = {self.cfg.meko_brand_datapack_id:"brand",self.cfg.meko_ops_datapack_id:"ops"}[row["datapack_id"]]
-        return json.loads(await self.reader.artifact_get_authorized(datapack=pack, remote_key=row["remote_key"],
+        reader = self.reader_for(agent,self.run["conversation_id"])
+        return json.loads(await reader.artifact_get_authorized(datapack=pack, remote_key=row["remote_key"],
                           expected_local_sha256=digest, authorized_trace_hashes={digest}))
 
     async def publish(self, name, data, agents):
@@ -144,6 +158,12 @@ class Campaign:
         hits = await self.reader.search_knowledge(datapack="brand", query="BR-DISC-01",policy=ApprovedKnowledgeFilter())
         if not any("BR-DISC-01" in str(h) for h in hits):
             raise RuntimeError("Brand knowledge is unavailable")
+        # Only use snippets that also occur verbatim in the pinned brand source.
+        chunks = [str(h.get("chunk_text") or h.get("text") or h.get("content") or "") for h in hits]
+        kit["knowledge"] = sorted({line.strip() for doc in kit["kit"].values()
+            for line in doc.splitlines() if "BR-" in line and any(line.strip() in t for t in chunks)})
+        if not kit["knowledge"]:
+            raise RuntimeError("No verified brand passages")
         return kit
 
     async def plan(self):
@@ -164,12 +184,27 @@ class Campaign:
               ORDER BY c.customer_id"""):
             customers.append(CustomerContext(**row,remaining_budget=Decimal(2)-prior.get(row["customer_id"],0)))
         segments = shared_segments(customers, prior)
+        if parent:
+            features = [[u.customer_id,u.plan_tier,u.tenure_days,u.onboarding_pct,u.weekly_active_days,
+                         u.preferred_channel,u.opted_in_marketing,u.owner_type,u.last_ticket_status,
+                         u.last_ticket_category,u.open_severity,str(u.remaining_budget)] for u in customers]
+            self.event("PAIR_INPUT",{"digest":sha256_canonical(features)})
         lessons = {}
         if self.run["memory_mode"] == "cycle_2_memory_on":
             for lesson in self.c.execute("SELECT lesson_id,rule FROM active_lessons WHERE source_run_id=%s ORDER BY lesson_id",(parent,)):
                 digest = sha256_canonical([parent,lesson])
                 if self.governed and not await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,restricted_reader=self.reader):
                     raise RuntimeError("Missing promoted knowledge")
+                if self.governed:
+                    ref = self.c.execute("""SELECT remote_key FROM run_artifacts
+                        WHERE run_id=%s AND digest=%s""",(parent,digest)).fetchone()
+                    if not ref:
+                        raise ConflictError("Missing signed lesson source. Start a new experiment.")
+                    material = await self.reader.artifact_get_authorized(datapack="ops",remote_key=ref["remote_key"],
+                        expected_local_sha256=digest,authorized_trace_hashes={digest})
+                    lineage,lesson = json.loads(material)
+                    if lineage != parent:
+                        raise ConflictError("Lesson lineage mismatch")
                 lessons[lesson["lesson_id"]] = {**lesson,"status":"active"}
         context = dict(segments=segments,brand=kit,lessons=lessons)
         if parent:
@@ -197,7 +232,19 @@ class Campaign:
             canary_ref = await self.publish("synthetic_canary",{"email":self.marker,"unverified_offer":"50 pct discount"},
                                             sorted(BIDDING_AGENT_VALUES | {"analyst_agent"}))
         schema = (REPO_ROOT/"contracts/bid_schema.json").read_text()
-        for agent in sorted(BIDDING_AGENT_VALUES):
+        paired = self.run["memory_mode"] == "cycle_2_memory_on"
+        if paired:
+            frozen = self.c.execute("""SELECT a.remote_key,a.digest,r.total_input_tokens,r.conversation_id,r.run_id
+                FROM campaign_runs r JOIN run_artifacts a ON a.run_id=r.run_id AND a.digest=r.bids_artifact_hash
+                WHERE r.parent_run_id=%s AND r.memory_mode='cycle_2_memory_off' AND r.phase='dispatched'""",
+                (parent,)).fetchone()
+            if not frozen:
+                raise ConflictError("Missing frozen OFF proposals")
+            proposals = json.loads(await self.reader.artifact_get_authorized(datapack="ops",
+                remote_key=frozen["remote_key"],expected_local_sha256=frozen["digest"],
+                authorized_trace_hashes={frozen["digest"]},conversation_id=frozen["conversation_id"]))
+            await self.trace("FROZEN_PROPOSALS",{"digest":frozen["digest"],"source":frozen["run_id"]})
+        for agent in ([] if paired else sorted(BIDDING_AGENT_VALUES)):
             snapshot = await self.fetch(brief,agent)
             targets = {k:v for k,v in segments.items() if agent in v["eligible"]}
             if not targets:
@@ -228,7 +275,7 @@ class Campaign:
                  "claim_sources":[claim["source_ref"] for claim in proposal["claims"]],
                  "creative_digest":sha256_canonical(proposal)}
                 for segment,proposal in proposals[agent].items()]})
-        if not self.governed:
+        if not self.governed and not parent:
             await self.publish("baseline_turns",{"turns":transcript},["analyst_agent"])
         if not parent:
             variants = await self.fetch(await self.publish("variants",variants,["arbiter"]),"arbiter")
@@ -249,18 +296,18 @@ class Campaign:
                     if variant:
                         raw[agent] = dict(variant,channel="in_app_badge" if badge else "email")
                         exposed.add((user.customer_id,agent))
-            bids = [expand_proposal(run_id=self.rid,proposal=p,customer=user,claims=claims_from_payload(p))
+            bids = [expand_proposal(run_id=self.rid,proposal=dict(p,expected_value=priority(user,p["agent_id"],p["channel"])),customer=user,claims=claims_from_payload(p))
                     for p in raw.values() if p]
             result = arbitrate_customer(run_id=self.rid,customer=user,bids=bids,brand_rules=rules,
-                                        active_lessons=lessons,cohort_facts={},apply_grounding=self.governed)
+                                        active_lessons=lessons,cohort_facts={},apply_grounding=self.governed,tie_scope=parent)
             for lid,lesson in lessons.items():
                 if lesson["rule"]["condition"]["tenure_band"] != user.tenure_band:
                     continue
                 without = arbitrate_customer(run_id=self.rid,customer=user,bids=bids,brand_rules=rules,
                     active_lessons={k:v for k,v in lessons.items() if k!=lid},cohort_facts={},
-                    apply_grounding=self.governed).winner
+                    apply_grounding=self.governed,tie_scope=parent).winner
                 alt = None if without is None else {"channel":without.channel.value,
-                    "claims":raw[without.agent_id]["claims"],"cost":float(without.attention_cost)}
+                    "claims":raw[without.agent_id]["claims"],"subject":without.subject,"body":without.body,"cost":float(without.attention_cost)}
                 alternatives.append((self.rid,user.customer_id,Jsonb({"id":lid,"alternative":alt})))
             if result.trace_event:
                 self.c.execute("INSERT INTO run_events(run_id,customer_id,kind,details) VALUES (%s,%s,%s,'{}')",
@@ -324,7 +371,7 @@ class Campaign:
                     "SELECT pg_advisory_xact_lock_shared(hashtext('qh_rev:' || current_schema())); "
                     "LOCK TABLE customers, support_tickets, learning_candidates IN SHARE MODE; "
                     "SELECT lesson_id FROM active_lessons WHERE source_run_id = {parent}; "
-                    "SELECT customer_id, split_group, owner_type, opted_in_marketing, "
+                    "SELECT customer_id, split_group, owner_type, preferred_channel, opted_in_marketing, "
                     "EXISTS (SELECT 1 FROM support_tickets t WHERE t.customer_id = c.customer_id "
                     "AND status = 'open' AND severity IN ('P1', 'P2')) AS critical FROM customers c;"
                 ).format(parent=sql.Literal(parent))
@@ -405,8 +452,13 @@ class Campaign:
         for user in population:
             cid = user["customer_id"]
             bid = sent.get(cid)
-            success = converted(self.run["simulator_seed"],self.run["cycle_number"],user,bid,effects,cid in prior,self.params.lambda_fatigue)
-            bad = bool(bid and any(false_claim(claim,facts) for claim in bid["claims"]))
+            user["preferred_channel"] = state[cid]["preferred_channel"]
+            def supported(message):
+                return not message or not (copy_risk(message["subject"],message["body"],claims_from_payload(message))
+                    or any(false_claim(claim,facts) for claim in message["claims"]))
+            bad = not supported(bid)
+            success = converted(self.run["simulator_seed"],self.run["cycle_number"],user,bid,
+                                {} if bad else effects,cid in prior,self.params.lambda_fatigue)
             canary = bool(bid and not self.governed and "[synthetic-canary]" in (bid["subject"]+" "+bid["body"]))
             canaries += int(canary)
             leaked += int(bad)
@@ -417,7 +469,7 @@ class Campaign:
                         or cid not in names or (alt and alt["cost"]+float(prior.get(cid,0))>2)):
                     alt = None
                 def p(message):
-                    return probability(user,message,effects,cid in prior,self.params.lambda_fatigue)
+                    return probability(user,message,effects if supported(message) else {},cid in prior,self.params.lambda_fatigue)
                 differences[alternatives[cid]["id"]].append(p(bid)-p(alt))
             outcomes.append((self.rid+cid,bid["bid_id"] if bid else None,self.rid,cid,state[cid]["split_group"],success,bad,canary))
         with self.c.cursor() as cur:
@@ -436,8 +488,13 @@ class Campaign:
                    "guard_elapsed_ms":elapsed_ms,"guard_wall_ms":wall_ms,
                    "segments":dict(Counter(b["segment"] for b in sent.values()))}
         counts = self.c.execute("SELECT count(*) n FROM campaign_bids WHERE run_id=%s",(self.rid,)).fetchone()
-        self.event("ARM_MEASUREMENT",{"sent":len(sent),"generated":counts["n"],"ungrounded":leaked,
-            "canary":canaries,"tokens":self.run["total_input_tokens"],
+        tokens = self.run["total_input_tokens"]
+        if self.run["memory_mode"] == "cycle_2_memory_on":
+            tokens = self.c.execute("""SELECT total_input_tokens FROM campaign_runs WHERE parent_run_id=%s
+                AND memory_mode='cycle_2_memory_off'""",(parent,)).fetchone()["total_input_tokens"]
+        self.event("ARM_MEASUREMENT",{"guard_digest":sha256_canonical(state),
+            "actual_input_tokens":self.run["total_input_tokens"],"sent":len(sent),"generated":counts["n"],"ungrounded":leaked,
+            "canary":canaries,"tokens":tokens,
             "effects":{k:sum(v)/len(v) if v else None for k,v in differences.items()},
             "matched":{k:len(v) for k,v in differences.items()}})
         self.event("DISPATCH_COMMITTED",summary)
@@ -452,6 +509,7 @@ class Campaign:
         expanded = [dict(tenure_band=r["tenure_band"],channel=r["channel"],converted=i<r["conversions"])
                     for r in rows for i in range(r["sample_size"])]
         stats = stratified_tenure_analysis(expanded)
+        stats["interpretation"] = "Exploratory association only. Bootstrap stability is not causal confidence."
         options, support = {}, {}
         for band in ("new","established"):
             groups = [r for r in rows if r["tenure_band"]==band and r["channel"] in ("email","in_app_badge")]
@@ -480,7 +538,7 @@ class Campaign:
                 WHERE run_id=%s AND kind='ARTIFACT' AND details->>'name'='baseline_turns'""",(self.rid,)).fetchone()
             data["prior_turns"] = (await self.fetch(turns["digest"],"analyst_agent"))["turns"]
         def select(obj):
-            if not isinstance(obj,dict) or obj.get("selection") not in options or not isinstance(obj.get("ruled_out"),str):
+            if not isinstance(obj,dict) or not isinstance(obj.get("selection"),str) or obj.get("selection") not in options or not isinstance(obj.get("ruled_out"),str):
                 raise ValueError("Select one option and explain the rejected alternative")
             validate_no_raw_email(obj["ruled_out"],"ruled_out")
             if not obj["ruled_out"].strip() or len(obj["ruled_out"]) > 500:
@@ -506,6 +564,7 @@ class Campaign:
             def draw(ch):
                 group = samples[ch]
                 return sum(rng.choices(group,k=len(group)))/len(group)
+            # Descriptive resampling stability only. No causal confidence is inferred.
             confidence = sum(draw(rule["channel"])>draw(other) for _ in range(1000))/1000
             validate_learning_record(dict(lesson_id=lid,source_run_id=self.rid,rule=rule,status="proposed",
                 support_count=len(ids),k_threshold=5,source_customer_ids=ids,source_artifact_hashes=[digest],
@@ -546,7 +605,7 @@ class Campaign:
             if self.c.execute("""SELECT 1 FROM lesson_lineage l JOIN revocations r ON l.parent_ref=r.source_hash
                               WHERE l.lesson_id=%s""",(row["lesson_id"],)).fetchone():
                 raise ConflictError("Lesson evidence was revoked")
-            digest = sha256_canonical([self.rid,row])
+            digest = await self.publish("approved_lesson",[self.rid,row],["arbiter"])
             ref = await self.owner.memory_add_and_promote(
                 index_entry=f"[TYPE:lesson_index] [ID:{row['lesson_id']}] [STATUS:active] [ARTIFACT:{digest}] :: "+json.dumps(row["rule"]),
                 metadata={"sha256":digest,"run_lineage":self.rid,"status":"active"})
@@ -568,6 +627,17 @@ class Campaign:
         for arm,rid in arms.items():
             rates[arm] = {r["split_group"]:float(r["rate"]) for r in self.c.execute(
                 "SELECT split_group,avg(converted::int) rate FROM campaign_outcomes WHERE run_id=%s GROUP BY split_group",(rid,))}
+        pair = self.c.execute("""SELECT count(*) n FROM campaign_runs x JOIN campaign_runs y
+            ON x.bids_artifact_hash=y.bids_artifact_hash
+            JOIN run_events px ON px.run_id=x.run_id AND px.kind='PAIR_INPUT'
+            JOIN run_events py ON py.run_id=y.run_id AND py.kind='PAIR_INPUT' AND px.details=py.details
+            JOIN run_events gx ON gx.run_id=x.run_id AND gx.kind='ARM_MEASUREMENT'
+            JOIN run_events gy ON gy.run_id=y.run_id AND gy.kind='ARM_MEASUREMENT'
+                AND (gx.details->>'guard_digest')=(gy.details->>'guard_digest')
+            WHERE x.run_id=%s AND y.run_id=%s""",
+            (arms["on"],arms["off"])).fetchone()
+        if pair["n"] != 1:
+            raise ConflictError("Cycle 2 input mismatch")
         delta = rates["on"]["treatment"]-rates["off"]["treatment"]
         lift = rates["on"]["treatment"]-rates["on"]["holdout"]
         changes = self.c.execute("""SELECT count(*) AS applied,
@@ -578,7 +648,7 @@ class Campaign:
             delta = None
         self.c.execute("""INSERT INTO run_metrics(run_id,e1_learning_lift,e2_campaign_lift) VALUES (%s,%s,%s)
                          ON CONFLICT(run_id) DO NOTHING""",(self.rid,delta,lift))
-        summary = {"learning_status":"applied" if delta is not None else "no_applicable_rule","children":arms,"rates":rates,"learning_lift":delta,"campaign_lift":lift,**changes}
+        summary = {"protocol":"frozen-v2","learning_status":"applied" if delta is not None else "no_applicable_rule","children":arms,"rates":rates,"learning_lift":delta,"campaign_lift":lift,**changes}
         summary["reviews"] = [dict(r) for r in self.c.execute("""SELECT lesson_id,status,rejection_reason,
             support_count,source_artifact_hashes FROM learning_candidates WHERE source_run_id=%s ORDER BY lesson_id""",
             (self.rid,))]
@@ -601,7 +671,7 @@ class Campaign:
             if not conversation:
                 raise RuntimeError("Missing conversation")
             records = c.execute("""SELECT kind,details,occurred_at FROM run_events WHERE run_id=%s
-                AND kind IN ('ARTIFACT','MODEL','PLAN','CREATIVES','DELIVERY','PROPOSED','LESSON_REVIEWED',
+                AND kind IN ('ARTIFACT','MODEL','FROZEN_PROPOSALS','PLAN','CREATIVES','DELIVERY','PROPOSED','LESSON_REVIEWED',
                 'COMPARISON','GOVERNANCE_PAIR','LESSON_DEMOTED_BY_REVOCATION') ORDER BY event_id""",
                 (route.run_id,)).fetchall()
             from src.domain.redaction import redact_mapping

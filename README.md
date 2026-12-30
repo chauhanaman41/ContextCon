@@ -2,9 +2,9 @@
 
 ContextCon Challenge 04 · Agentic Marketing
 
-Quiet Hours coordinates four marketing agents competing for a customer's weekly attention budget. A fifth agent studies treatment outcomes and proposes lessons for human review. Deterministic services select at most one marketing message per customer per cycle, recheck policy before simulated delivery and trace each decision.
+[Quiet Hours workspace](docs/WORKSPACE.md) is a CRM planning tool for lifecycle, operations, support, sales and privacy teams. Open `/tool` to choose a role. Import pseudonymous account data and export an approved plan for review. All in-app delivery remains synthetic.
 
-**Implementation status.** Campaign execution is wired for synthetic Meko integration testing. See the [audit and verification report](docs/BUILD_AUDIT.md) for limits and required deployment steps.
+The separate [experiment lab](ui/src/app/lab/page.tsx) is at `/lab`. The [historical results](reports/seed-101.json) at `/evidence` describe the previous integration. See the [audit](docs/BUILD_AUDIT.md) for the change in protocol.
 
 ## Meko Cloud is required
 

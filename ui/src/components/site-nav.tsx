@@ -1,59 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { ShieldCheck } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
+import {usePathname} from "next/navigation";
+import {ArrowUpRight, Menu, X} from "lucide-react";
+import {useState} from "react";
 
-const NAV_ITEMS = [
-  { href: "/", label: "Overview" },
-  { href: "/docs", label: "Docs" },
-  { href: "/tool", label: "Tool" },
-];
-
-export function SiteNav() {
-  const pathname = usePathname();
-  return (
-    <header className="sticky top-0 z-40 border-b bg-background/90 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
-        <Link href="/" className="flex items-center gap-2.5 font-semibold tracking-tight">
-          <span className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
-            <ShieldCheck className="h-4 w-4" />
-          </span>
-          <span className="text-sm">Quiet Hours</span>
-        </Link>
-
-        <nav className="flex items-center gap-1" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
-            const active =
-              item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={cn(
-                  "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                  active
-                    ? "bg-accent text-accent-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                )}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
-
-        <div className="hidden items-center gap-2 sm:flex">
-          <Badge variant="outline" className="font-mono text-[11px]">
-            Meko Cloud Required
-          </Badge>
-          <Badge variant="warning" className="text-[11px]">
-            [Simulated]
-          </Badge>
-        </div>
-      </div>
-    </header>
-  );
+export function Wordmark(){
+ return <Link href="/" className="wordmark"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden>
+ <circle cx="20" cy="20" r="19" fill="currentColor"/>
+ <path fill="#faf8ef" d="M24 6a14 14 0 1 0 10 18A14 14 0 0 1 24 6"/>
+ <path fill="#ffcc82" d="M29 7q0 6 6 6-6 0-6 6 0-6-6-6 6 0 6-6"/>
+ </svg>Quiet Hours</Link>
+}
+export function SiteNav(){
+ const path=usePathname()
+ const [open,setOpen]=useState(false)
+ if(path==="/tool")return null
+ return <header className="mast"><div className="wrap">
+ <Wordmark/>
+ <nav className={open?"shown":""} onClick={()=>setOpen(false)}>
+ <Link href="/#flow">How it works</Link><Link href="/#teams">Teams</Link>
+ <Link href="/#results">Results</Link><Link href="/docs">Field guide</Link>
+ </nav>
+ <Link className="pill" href="/tool">Open workspace <ArrowUpRight size={16}/></Link>
+ <button className="toggle" aria-label="Toggle navigation" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?<X/>:<Menu/>}</button>
+ </div></header>
 }

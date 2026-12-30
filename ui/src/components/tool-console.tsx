@@ -213,7 +213,7 @@ export function ToolConsole() {
   const [history, setHistory] = useState("");
   const [outcome, setOutcome] = useState<string>("");
   const [busy, setBusy] = useState(false);
-  const [experiment, setExperiment] = useState("exp-p0");
+  const [experiment, setExperiment] = useState("exp-frozen-v2");
   const [seed, setSeed] = useState("101");
   const [lesson, setLesson] = useState<{lesson_id:string; status:string; support_count:number; rule:object; ruled_out:string; source_artifact_hashes:string[]} | null>(null);
   const [comparison, setComparison] = useState<{governance?:Record<string,number|string>;children?:Record<string,string>;rates?:Record<string,Record<string,number>>;applied?:number;changed?:number;status?:string} | null>(null);

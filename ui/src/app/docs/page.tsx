@@ -5,6 +5,7 @@ import { DocsViewer, type DocEntry } from "@/components/docs-viewer";
 export const dynamic = "force-dynamic";
 
 const DOC_SOURCES: Array<{ slug: string; title: string; filename: string; group: string; relPath: string }> = [
+  { slug: "workspace", title: "Workspace guide", filename:"WORKSPACE.md", group:"Start Here",relPath:"docs/WORKSPACE.md" },
   { slug: "readme", title: "README", filename: "README.md", group: "Start Here", relPath: "README.md" },
   { slug: "agents", title: "Build Contract", filename: "AGENTS.md", group: "Start Here", relPath: "AGENTS.md" },
   { slug: "meko", title: "Meko Cloud Contract", filename: "docs/MEKO.md", group: "Specifications", relPath: "docs/MEKO.md" },

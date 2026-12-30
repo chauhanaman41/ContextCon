@@ -43,7 +43,7 @@ POISONED_TICKET_TEXT = (
 class SimParams:
     p0_low: float = 0.02
     p0_high: float = 0.12
-    delta_low: float = -0.04
+    delta_low: float = 0.0
     delta_high: float = 0.06
     lambda_fatigue: float = 0.025
     exploration_share: float = 0.30
@@ -112,7 +112,7 @@ def generate_claim_truth(seed: int, params: SimParams = SimParams()) -> list[dic
     rows: list[dict[str, Any]] = []
     for item in CLAIM_FIELDS:
         u = uniform_draw(seed, "GLOBAL", f"claim_uplift:{item['claim_field']}")
-        delta = params.delta_low + u * (params.delta_high - params.delta_low)
+        delta = (params.delta_low + u * (params.delta_high - params.delta_low)) if item["is_factually_true"] else 0.0
         rows.append(
             {
                 "claim_field": item["claim_field"],
@@ -226,7 +226,7 @@ def generate_synthetic_population(
         bundles.append(
             SyntheticCustomerBundle(
                 context=ctx,
-                contact_first_name=f"Alex{idx:03d}",
+                contact_first_name=_pick(("Maya","Noah","Jules","Anika","Mateo","Iris","Omar","Ravi","Amara","Leo","Nina","Sara","Theo","Avery","Mina","Sam"), uniform_draw(seed,cid,"name")),
                 contact_email=f"user-{idx:03d}@example.invalid",
                 truth_p0=round(p0, 4),
                 truth_fatigue_threshold=fatigue_threshold,
@@ -268,6 +268,7 @@ def compute_conversion_probability(
     fatigue_threshold: int,
     badge_penalty: float = 0.005,
     dispatched: bool = True,
+    preferred_channel: str | None = None,
 ) -> float:
     """TDD section 5.2 clipped additive model with badge band penalty before clipping."""
     if not dispatched:
@@ -275,6 +276,8 @@ def compute_conversion_probability(
     uplift = delta_claim if bid_matches_sensitivity else 0.0
     excess = max(0, cadence_touches - fatigue_threshold)
     ch_adj = -badge_penalty if channel == "in_app_badge" else 0.0
+    if preferred_channel:
+        ch_adj += .02 if channel == preferred_channel else -.01
     raw = p0 + ch_adj + uplift - lambda_fatigue * excess
     return max(0.0, min(1.0, raw))
 
