@@ -98,6 +98,7 @@ def create_app(
     *,
     db_router: AmpDatabaseRouter | None = None,
     verified_checks: dict[str, bool] | None = None,
+    workspace_test_id: str | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     router = db_router or AmpDatabaseRouter(cfg)
@@ -603,7 +604,7 @@ def create_app(
         return {"slug": slug.lower(), "filename": path.name, "markdown": path.read_text(encoding="utf-8")}
 
     from src.services.workspace import install
-    install(app,cfg,router,_require_operator,_require_idempotency_key)
+    install(app,cfg,router,_require_operator,_require_idempotency_key,workspace_test_id)
     return app
 
 

@@ -34,4 +34,27 @@ These are illustrative renderings of the reviewed template library, separate fro
 
 The earlier seed 101 figures are preserved at /evidence. Use a new experiment ID such as exp-frozen-v2 for the paired lab. Its revised simulator parameters are assumptions and cannot be compared directly with the previous run. See [the audit](BUILD_AUDIT.md) for recovery and remaining integration checks.
 
-Before deployment, verify each role and Meko credential, failed or stale exports, consent changes during approval, rejection of unknown IDs, CRM import and removal on a disposable tenant, repeat reviews, replay after an interrupted write and two complete CRM planning cycles. Do not interpret the historical integration as validation of this revision.
+Run the following from the repository root on a dedicated test deployment. Setup uses bootstrap privileges for the additive migration. Use runtime credentials for application traffic. The last two commands create fresh AMP namespaces and write synthetic artifacts to the configured Meko resources. They consume model quota and can take several minutes.
+
+```powershell
+uv run python -m scripts.setup_workspace --confirm-live
+uv run python -m scripts.check_agent_access --confirm-live
+uv run python -m scripts.check_roles --confirm-live
+uv run python -m scripts.check_plan_race --confirm-live
+```
+
+Save the namespace printed by the role suite. If interrupted after deletion and before the second draft, inspect the audit and reconcile ambiguous remote writes first. Then append `--resume <namespace>` to the role command. The script checks the committed action sequence before continuing.
+
+For the read-only browser check, stop any existing local servers. In one PowerShell window start the API against the completed role namespace, using its 32 hexadecimal characters. In another, build and start the UI with the matching server-side token and origin. Run the last command in a third window with Chrome installed.
+
+```powershell
+$env:CRM_TEST_ID = "<namespace>"
+uv run python -c "import os,uuid,uvicorn; from src.api.main import create_app; uvicorn.run(create_app(workspace_test_id=uuid.UUID(os.environ['CRM_TEST_ID']).hex),host='127.0.0.1',port=8000)"
+
+npm.cmd --prefix ui run build
+npm.cmd --prefix ui run start
+
+uv run --with playwright python tests/e2e/workspace_browser.py
+```
+
+The browser check expects 87 synthetic accounts. It visits all role tabs at desktop and mobile widths. The proxy shares one operator, so use the restricted FastAPI checks above for authorization. Read [the audit](BUILD_AUDIT.md) for the distinction between workflow verification and empirical results.

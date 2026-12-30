@@ -47,13 +47,21 @@ class StreamableHttpMekoTransport:
         try:
             async with self._session() as session:
                 listed = await session.list_tools()
+                tools = list(listed.tools)
+                seen = set()
+                while listed.nextCursor:
+                    if listed.nextCursor in seen:
+                        raise ValueError("Repeated MCP tools cursor")
+                    seen.add(listed.nextCursor)
+                    listed = await session.list_tools(cursor=listed.nextCursor)
+                    tools.extend(listed.tools)
                 return [
                     {
                         "name": tool.name,
                         "description": tool.description or "",
                         "inputSchema": getattr(tool, "inputSchema", None) or {},
                     }
-                    for tool in listed.tools
+                    for tool in tools
                 ]
         except Exception as exc:
             raise MekoUnavailableError(f"Meko tools/list failed: {type(exc).__name__}") from exc

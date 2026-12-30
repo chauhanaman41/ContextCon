@@ -230,9 +230,11 @@ def view(state,role):
     return result
 
 
-def install(app,cfg,db,operator,idem):
+def install(app,cfg,db,operator,idem,test_id=None):
     from fastapi import Depends
     tenant = cfg.meko_ops_datapack_id
+    if test_id:
+        tenant += ":integration:" + test_id
     def execute(actor,role,cmd=None,key=None):
         if role not in cfg.workspace_roles or cmd and cmd.action not in RIGHTS[role]:
             raise HTTPException(403,"This operator has no grant for that workspace action.")
@@ -242,8 +244,14 @@ def install(app,cfg,db,operator,idem):
             return hmac.digest(cfg.holdout_hmac_secret.encode(),value.encode(),"sha256").hex()
         try:
             with db.connection("app_rw") as c:
-                c.execute("INSERT INTO qh_control.crm_workspace(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
-                record = c.execute("SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s FOR UPDATE",(tenant,)).fetchone()
+                # A read can safely show the last committed revision while an agent is working.
+                # Only commands need to create and serialize changes to a tenant's state.
+                if cmd:
+                    c.execute("INSERT INTO qh_control.crm_workspace(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
+                query = "SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s"
+                record = c.execute(query + (" FOR UPDATE" if cmd else ""),(tenant,)).fetchone()
+                if record is None:
+                    record = {"revision":0,"state":{}}
                 rev = record["revision"]
                 state = record["state"] or dict(contacts={},deleted=[],lessons={},policy=None)
                 if "status" not in state:
@@ -259,9 +267,24 @@ def install(app,cfg,db,operator,idem):
                         if rev!=cmd.revision:
                             raise HTTPException(409,"Workspace changed. Refresh before continuing.")
                         action = cmd.action
+                        if action == "plan":
+                            # A dedicated connection owns this lock until close. Release the
+                            # row lock so support and consent edits can preempt inference.
+                            locked = c.execute(
+                                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired",
+                                ("crm-plan:"+tenant,),
+                            ).fetchone()
+                            if not locked["acquired"]:
+                                raise HTTPException(409,"Planning is already in progress.")
+                            c.commit()
                         apply(state,cmd,Team(cfg,db,"crm-"+sha256_canonical([tenant,rev,rh])[:32]),seal)
+                        updated = c.execute(
+                            "UPDATE qh_control.crm_workspace SET state=%s,revision=revision+1 WHERE tenant=%s AND revision=%s",
+                            (Jsonb(state),tenant,rev),
+                        )
+                        if updated.rowcount != 1:
+                            raise HTTPException(409,"Workspace changed. Refresh and plan again.")
                         rev += 1
-                        c.execute("UPDATE qh_control.crm_workspace SET state=%s,revision=%s WHERE tenant=%s",(Jsonb(state),rev,tenant))
                     else:
                         if cmd.action=="export" and (rev!=old["revision"] or state["status"]!="approved"):
                             raise HTTPException(409,"Export is stale. Refresh first.")

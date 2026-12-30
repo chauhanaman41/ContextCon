@@ -1,9 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const API_BASE = process.env.QH_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+
+// A real multi-agent plan can outlast fetch's response-header deadline.
+// Keep a bounded wait and never automatically replay a mutation.
+function workspacePost(target: string, headers: Headers, body: string) {
+  return new Promise<NextResponse>((resolve, reject) => {
+    const send = new URL(target).protocol === "https:" ? httpsRequest : httpRequest;
+    const upstream = send(target, {
+      method: "POST", headers: Object.fromEntries(headers),
+      signal: AbortSignal.timeout(15 * 60_000),
+    }, response => {
+      const chunks: Buffer[] = [];
+      response.on("data", chunk => chunks.push(chunk));
+      response.on("error", reject);
+      response.on("end", () => resolve(new NextResponse(Buffer.concat(chunks), {
+        status: response.statusCode ?? 502,
+        headers: {
+          "Content-Type": response.headers["content-type"] || "application/json",
+          "Cache-Control": "no-store",
+        },
+      })));
+    });
+    upstream.on("error", reject);
+    upstream.end(body);
+  });
+}
 
 async function proxyRequest(
   request: NextRequest,
@@ -39,6 +66,9 @@ async function proxyRequest(
       : await request.text();
 
   try {
+    if (request.method === "POST" && path.length === 1 && path[0] === "workspace") {
+      return await workspacePost(targetUrl, headers, body ?? "");
+    }
     const upstream = await fetch(targetUrl, {
       method: request.method,
       headers,

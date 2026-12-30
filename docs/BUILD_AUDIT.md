@@ -1,8 +1,58 @@
 # Quiet Hours implementation and live integration audit
 
+## CRM integration after the IP allowlist update
+
+**AMP migration passed.** The configured PostgreSQL writer connected with verify-full TLS. The additive [workspace migration](../db/workspace.sql) ran without resetting the database. The runtime role app_rw passed all eight privilege checks across crm_workspace and crm_audit. Setup discovered 49 Meko tools and verified ten previously recorded checks in the pinned manifest. This did not rerun the Day 0 experiments.
+
+The [role suite](../scripts/check_roles.py) used real FastAPI handlers, AMP, Meko Cloud and model inference. The namespace was `bba728867ff843619a958d9c64f6276b`. Each test instance restricted the authenticated operator to one role. All five returned the expected customer fields. All 80 forbidden requests returned 403.
+
+| Role | Cross-role reads denied | Forbidden writes denied | Own read | Workflow exercised |
+| --- | --- | --- | --- | --- |
+| Lifecycle | 4/4 | 8/8 | 200 | Plan, approve, export, submit results, accept a lesson |
+| Marketing operations | 4/4 | 13/13 | 200 | Set policy and refresh the CRM snapshot |
+| Customer success and support | 4/4 | 13/13 | 200 | Set and resolve a serious ticket |
+| Sales and partners | 4/4 | 13/13 | 200 | Protect and release an account |
+| Privacy and compliance | 4/4 | 13/13 | 200 | Opt out, delete and inspect access history |
+
+Cycle 1 imported 88 synthetic accounts. After deletion, 87 remained. The plan included 83 across activation, reengagement and post-resolution. Open serious tickets, protected ownership and opt-outs excluded the other four. Export only returned data to the test client. The deliberately separated activation outcomes exercise review and retrieval. They cannot establish conversion lift.
+
+**Cycle 2 passed through draft generation.** The team retrieved the approved Meko lesson. After API restart, revision 15 had six trace entries, including the copy agent's lesson reference. All 81 activation accounts used variant 0. The draft had 83 accounts and excluded all five suppressed or deleted references. It remains unapproved. Each of the 15 primary mutations passed immediate same-key replay and stale revision rejection (409).
+
+The final AMP check found **zero pending writes** among 69 CRM journal entries across the test runs. Counts were 7 conversations, 22 messages, 19 inference records, 19 token records, one memory addition and one promotion.
+
+The [Chrome regression](../tests/e2e/workspace_browser.py) passed onboarding, role defaults, all 13 navigation tabs at 1280 and 390 pixels, and return to the role picker without page errors or horizontal overflow. All five proxy reads returned 200 with 87 rows at revision 15. Mutation checks used HTTP clients. The browser regression was read-only.
+
+### Concurrency and proxy fixes
+
+- Reads now select the last committed revision without waiting on a draft. Planning releases the workspace row lock before calling Meko. A session advisory lock excludes duplicate planners and an update conditional on the original revision discards stale output.
+- The [live race test](../scripts/check_plan_race.py) ran in `acddf4db6f554732ad314c820a2d25da`. A concurrent plan returned 409. Privacy opted out the account with 200 while the first plan was active. Its late draft returned 409. Revision 3 contained no plan and approval returned 422.
+- The production Next.js proxy now gives workspace writes a 15-minute deadline without automatic retries. In `b16970e42cfd4578b5ce772a40759cf8`, a one-segment plan took 215 seconds and returned 200. The proxy exercised updates from all five roles. Of 68 synthetic references, 64 reached approval and export. Reimport after deletion, release of an unknown account and premature export each returned 422. An untrusted origin returned 403.
+- The proxy run completed 12 mutations, including results ingestion, rejection and withdrawal. Repeat rejection and export after withdrawal returned 422. Together the two workflows exercised all 15 permitted action types.
+- Python compilation, TypeScript checking, the production build and all 98 pytest cases passed. Starlette emitted a deprecation warning for TestClient's httpx integration.
+
+### Deployment boundary
+
+The Next.js proxy uses one local operator with combined grants. Onboarding changes the view. Separate human logins require separately authenticated operators or an identity gateway. All test namespaces isolate AMP rows while using the configured Meko resources. Keep synthetic artifacts separate from customer evidence.
+
+### Credential verification
+
+All 30 live `datapack_describe` checks across ten distinct credentials passed. Only CRM research queries the brand knowledge base directly among the five CRM specialists.
+
+| Keys | Brand | Campaign ops | Raw tickets |
+| --- | --- | --- | --- |
+| Research | Viewer | Contributor | Denied |
+| Segmentation, copy, channel, analytics | Denied | Contributor | Denied |
+| Promo, onboarding, winback, support nurture, analyst | Viewer | Contributor | Denied |
+
+Keep the second set for new lab runs. The check verifies effective datapack access, not separate account ownership. Run `uv run python -m scripts.check_agent_access --confirm-live` to repeat it. No grants were broadened and no keys were revoked.
+
+### Reproduction
+
+Follow [the workspace checks](WORKSPACE.md#verification). These live checks consume quota and persist synthetic test records. The deployment check requires bootstrap access. Application requests use the runtime role.
+
 ## CRM planning revision
 
-The [workspace guide](WORKSPACE.md) covers deployment, agent credentials, role grants, observed results and the safety boundary. This revision has not been deployed to the AMP writer or rerun against Meko. The following live integration record belongs to the earlier build.
+The [workspace guide](WORKSPACE.md) covers deployment, agent credentials, role grants, observed results and the safety boundary. The seed 101 record below is historical and separate from the CRM checks above.
 
 | Review finding | Change and interpretation |
 | --- | --- |
@@ -16,7 +66,7 @@ The [workspace guide](WORKSPACE.md) covers deployment, agent credentials, role g
 | Team | Research, segmentation, copy and channel agents make bounded model selections over aggregates. Deterministic analytics evaluates observed outcomes. |
 | Visibility | New landing page, role onboarding, downloadable CSV and evidence pages replace the placeholder experience. |
 
-The revised build passed 81 selected offline checks including ten workspace tests, Python compilation, TypeScript validation and a Next.js production build. Browser checks exercised the hero carousel, display name field and role selection. No live service or production database changes were performed during this revision. The original lab remains synthetic. Do not merge independent-model and frozen runs or attribute the new behavior to the previous live checks.
+Before the AMP retry the build passed 81 selected offline checks including ten workspace tests, Python compilation, TypeScript validation and a Next.js production build. Browser checks exercised the hero carousel, display name field and role selection.  The original lab remains synthetic. Do not merge independent-model and frozen runs or attribute the new behavior to the previous live checks.
 
 ## Historical integration decision
 
