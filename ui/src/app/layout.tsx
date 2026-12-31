@@ -55,6 +55,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen font-sans">
         {clerkEnabled ? (
           <ClerkProvider
+            signInUrl="/sign-in"
+            signUpUrl="/sign-up"
             appearance={{
               theme: shadcn,
               variables: {

@@ -48,6 +48,12 @@ def context(data, question, previous):
         options += ["plan","lessons","trace","results"]
     if "policy" in data:
         options += ["policy"]
+    # Preset questions have a precise read-only meaning, even on a follow-up turn.
+    presets = {"explain this account":"profile", "show account history":"history",
+               "what worked?":"lessons", "summarize this audience":"summary", "help":"help"}
+    preset = presets.get(question.question.strip().casefold())
+    if preset in options:
+        options = [preset]
     payload = {"words":words,"role":question.role,"selected":bool(account),
                "prior_intents":[x["intent"] for x in previous[-4:]],
                "status":data.get("status"),"account_count":len(rows)}

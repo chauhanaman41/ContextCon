@@ -38,3 +38,14 @@ def test_generated_copy_safety(bad):
 def test_approved_copy_format():
     draft={"choice":"0","messages":["Hello {{first_name}}, welcome back.","Hi {{first_name}}, ready to start?"]}
     assert validate_copy(draft,POLICY)==draft
+
+
+@pytest.mark.parametrize("prompt,intent", [
+    ("Explain this account","profile"), ("Show account history","history"),
+    ("What worked?","lessons"), ("Summarize this audience","summary"), ("Help","help"),
+])
+def test_read_only_presets(prompt, intent):
+    data=view(workspace(),"lifecycle")
+    request=Question(role="lifecycle",question=prompt,account="AC101")
+    _,tools,_=context(data,request,[{"intent":"plan"}])
+    assert tools==[intent]

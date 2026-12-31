@@ -10,7 +10,7 @@ const protectWithClerk = clerkMiddleware(async (auth, req) => {
   if (isProtectedRoute(req)) {
     await auth.protect();
   }
-});
+}, { signInUrl: "/sign-in", signUpUrl: "/sign-up" });
 
 // The headless operator UI is for local development only.
 export default process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY

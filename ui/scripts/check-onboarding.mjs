@@ -60,7 +60,8 @@ async function remoteChecks(page, member=false) {
   const list=await tool("audience",{role:"lifecycle"});
   assert.equal(list.total,8);
   const guidance=await tool("ask_quiet",{role:"lifecycle",question:"Explain this account",account:"AC103",request_id:randomUUID()});
-  assert(guidance.answer.includes("Support hold"));
+  assert(guidance.answer.includes("Support hold"),"Expected support hold, intent "+guidance.intent);
+  console.log("MCP assistant grounding passed");
   const job=await tool("start_campaign_job",{action:"plan",revision:list.revision,request_id:randomUUID()});
   let state=job;
   const deadline=Date.now()+900000;
@@ -71,7 +72,8 @@ async function remoteChecks(page, member=false) {
   }
   assert.equal(state.status,"completed",state.error);
   const review=await tool("campaign_review",{});
-  assert(review.trace.length>0 && review.revision===list.revision+1);
+  assert(review.trace.length>0,"Missing MCP draft trace");
+  assert.equal(review.revision,list.revision+1,"Unexpected MCP draft revision");
   console.log("MCP audience, Quiet AI, campaign job, polling and review passed");
 }
 async function user(firstName) {
@@ -157,7 +159,7 @@ try {
   await expect(page.locator('input[name="role"]')).toHaveCount(0);
   const areas = page.locator(".railRoleBtn");
   await expect(areas).toHaveCount(5);
-  for (const [index, title] of ["Campaign plan","Contact policy","Support holds","Account protection","Consent requests"].entries()) {
+  if (!process.argv.includes("--tools-only")) for (const [index, title] of ["Campaign plan","Contact policy","Support holds","Account protection","Consent requests"].entries()) {
     await areas.nth(index).click();
     await expect(page.locator(".deskInner h1")).toHaveText(title);
     await visible(page.locator(".stats"));
@@ -189,6 +191,7 @@ try {
   await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");
   await expect(page.locator(".stats b").first()).toHaveText("8");
   console.log("Saved policy, import and campaign resume passed");
+  if (!process.argv.includes("--tools-only")) {
   if (process.argv.includes("--quiet")) {
     await page.getByRole("button",{name:"Open Quiet AI"}).click();
     await page.getByLabel("Account context").selectOption("AC103");
@@ -226,9 +229,10 @@ try {
   await visible(member.locator(".stats"));
   await expect(member.locator(".railRoleBtn")).toHaveCount(5);
   await expect(member.locator(".deskInner h1")).toHaveText("Contact policy");
+  }
   await remoteChecks(page);
   assert.deepEqual(errors,[]);
-  console.log("Invite-first signup, restricted view, forbidden deep link and workspace switch passed");
+  console.log("Hosted workspace checks passed");
   }
 } catch(e) {
   console.error(e.name, e.errors?.map(err=>[err.code,err.meta?.paramName]) ?? String(e.message).split("\n")[0].slice(0,120));

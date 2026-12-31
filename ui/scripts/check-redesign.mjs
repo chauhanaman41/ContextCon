@@ -172,6 +172,19 @@ try {
   await expect(page.locator("table")).toBeVisible();
   console.log("evidence ok");
 
+  if (process.argv.includes("--hosted")) {
+    for (const route of ["/tool", "/invite/synthetic-check"]) {
+      await page.goto(route,{waitUntil:"domcontentloaded"});
+      await expect(page.getByText("Welcome back",{exact:true})).toBeVisible();
+      const target=new URL(page.url());
+      assert.equal(target.origin,baseURL);
+      assert.equal(target.pathname,"/sign-in");
+      assert.equal(new URL(target.searchParams.get("redirect_url"),baseURL).pathname,route);
+      await expect(page.locator(".cl-signIn-root input").first()).toBeVisible();
+    }
+    console.log("Hosted sign-in and invite return paths passed");
+  }
+
   assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join("; ")}`);
   assert.deepEqual(failedAssets, [], `5xx responses: ${failedAssets.join("; ")}`);
   console.log(`ALL REDESIGN CHECKS PASSED (${baseURL})`);

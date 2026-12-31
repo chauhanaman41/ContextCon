@@ -31,7 +31,7 @@ export default function SignUpPage() {
             path="/sign-up"
             routing="path"
             signInUrl="/sign-in"
-            forceRedirectUrl="/tool"
+            fallbackRedirectUrl="/tool"
           />
         </Suspense>
         <small className="qh-help">
