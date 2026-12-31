@@ -29,7 +29,9 @@ The application enforces access on every request. Meko keys stay in the API proc
 
 ## Hosted MCP
 
-Connect a Streamable HTTP client to `https://quiet-hours-api.onrender.com/mcp`. Supply `Authorization: Bearer <current Clerk session JWT>` on every request. Use a client with a session refresh callback, renewing the token on expiry. Static API keys, operator tokens and interactive OAuth discovery are unsupported. Never paste credentials into a prompt. Set `X-Quiet-Workspace` to the active workspace ID for shared workspaces. Membership and role checks apply to each tool call. The transport is stateless. For local use, set PORT to the running API port (default 8000).
+Connect a Streamable HTTP client to `https://quiet-hours-api.onrender.com/mcp`. Use OAuth authorization code with PKCE and a client ID metadata document. Request the exact resource URL and scopes `openid offline_access`. This development instance supports client metadata documents, with dynamic registration disabled. Browser session JWTs, operator secrets and tokens for other audiences are rejected on this endpoint. Never paste credentials into a prompt.
+
+For a desktop client with stdio support, run `node ui/scripts/mcp-oauth.mjs` from the project root. Open the authorization link printed on stderr, review the application and grant access. The callback listens only on 127.0.0.1 port 43871. Keep the terminal private. The bridge keeps tokens in process memory, refreshes within 60 seconds of expiry and retries a 401 once. Restart to sign in again after a grant expires or is revoked. Set QUIET_WORKSPACE_ID for a shared workspace, or send X-Quiet-Workspace from a native client. Each tool checks membership and role. Existing direct local Python stdio clients retain their separate API credentials.
 
 From ui run `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --quiet --mcp` with development Clerk credentials to verify hosted access and member denial.
 

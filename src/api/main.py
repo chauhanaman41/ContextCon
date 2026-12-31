@@ -149,7 +149,8 @@ def create_app(
         if not clerk_verifier:
             raise HTTPException(503, "OAuth issuer is not configured")
         return {"resource": RESOURCE, "authorization_servers": [clerk_verifier.issuer],
-                "bearer_methods_supported": ["header"], "resource_name": "Quiet Hours"}
+                "bearer_methods_supported": ["header"], "resource_name": "Quiet Hours",
+                "scopes_supported": ["openid", "offline_access"]}
 
     app.state.clerk_verifier = clerk_verifier
 

@@ -1,4 +1,5 @@
 // Run against local Next + FastAPI or the verified hosted project and a development Clerk instance only.
+import { authorize } from "./mcp-oauth.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chromium, expect } from "@playwright/test";
@@ -25,16 +26,38 @@ async function remoteChecks(page, member=false) {
   assert(process.argv.includes("--hosted"));
   const url = "https://quiet-hours-api.onrender.com/mcp";
   const workspace = await page.locator(".workspacePicker").evaluateAll(items=>items[0]?.value);
+  const popup=await page.context().newPage();
+  await setupClerkTestingToken({page:popup});
+  let clock=Date.now();
+  const send=await authorize(async url=>{
+    await popup.goto(url,{waitUntil:"domcontentloaded"});
+    let login=false;
+    for(let i=0;i<60;i++){
+      if(!login && new URL(popup.url()).hostname==="on-sponge-1392.accounts.dev" && await popup.locator("input[name=identifier]").isVisible()){
+        login=true;
+        const emailAddress=await page.evaluate(()=>window.Clerk.user.primaryEmailAddress.emailAddress);
+        await clerk.signIn({page:popup,emailAddress});
+        console.log("Signed into consent portal");
+        await popup.goto(url,{waitUntil:"domcontentloaded"});
+      }
+      if(popup.url().startsWith("http://127.0.0.1:43871/"))return;
+      const allow=popup.getByRole("button",{name:/^Allow( access)?$|^Authorize$|^Accept$/i}).first();
+      if(new URL(popup.url()).hostname==="on-sponge-1392.accounts.dev" && await allow.isVisible()) {await allow.click();return;}
+      await popup.waitForTimeout(600);
+    }
+    throw Error("Consent screen unavailable");
+  },{now:()=>clock});
+  await popup.close();
   async function rpc(method,params) {
-    const token=await page.evaluate(()=>window.Clerk.session.getToken());
-    const headers={"Content-Type":"application/json",Accept:"application/json, text/event-stream",Authorization:"Bearer "+token};
-    if(workspace) headers["X-Quiet-Workspace"]=workspace;
-    const response=await fetch(url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
-    assert.equal(response.status,200);
-    const {result}=await response.json();
+    const {result}=await send({jsonrpc:"2.0",id:1,method,params},workspace);
     assert(result,method);
     return result;
   }
+  await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"quiet-check",version:"1"}});
+  clock+=86400000*365;
+  assert.equal((await rpc("tools/list",{})).tools.length,7);
+  console.log("MCP OAuth and automatic refresh passed");
+  if(process.argv.includes("--oauth-only"))return;
   const call=(name,args={})=>rpc("tools/call",{name,arguments:args});
   if(member) {
     const denied=await call("audience",{role:"privacy"});
@@ -43,8 +66,7 @@ async function remoteChecks(page, member=false) {
     return;
   }
   assert.equal((await fetch(url,{method:"POST"})).status,401);
-  await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"quiet-check",version:"1"}});
-  assert.equal((await rpc("tools/list",{})).tools.length,7);
+
   assert(!(await call("workspace_status")).isError);
   const context=await call("customer_context",{role:"support",account:"AC103"});
   assert(!context.isError,context.content[0].text.slice(0,120));
@@ -80,7 +102,7 @@ async function user(firstName) {
   const emailAddress = "qh" + randomUUID().slice(0,8) + "+clerk_test@example.com";
   const account = await client.users.createUser({emailAddress:[emailAddress], firstName, lastName:"Test", skipPasswordRequirement:true});
   created.push(account.id);
-  const page = await browser.newPage({baseURL});
+  const page = await (await browser.newContext({baseURL})).newPage();
   page.setDefaultTimeout(30000);
   page.on("pageerror", e => errors.push(e.name));
   page.on("response", r => {
@@ -150,7 +172,8 @@ try {
   await clerkSetup({publishableKey,secretKey});
   const {page} = await user("Owner");
   console.log("Signed in");
-  if(process.argv.includes("--cycles")) await campaign(page);
+  if(process.argv.includes("--oauth-only"))await remoteChecks(page);
+  else if(process.argv.includes("--cycles")) await campaign(page);
   else {
   await page.goto("/tool",{waitUntil:"domcontentloaded"});
   await visible(page.locator(".stats"));

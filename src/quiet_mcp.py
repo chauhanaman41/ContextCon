@@ -18,7 +18,7 @@ from src.domain.workspace import Role
 
 RESOURCE = "https://quiet-hours-api.onrender.com/mcp"
 DISCOVERY = RESOURCE.removesuffix("/mcp") + "/.well-known/oauth-protected-resource/mcp"
-CHALLENGE = f'Bearer resource_metadata="{DISCOVERY}"'
+CHALLENGE = f'Bearer scope="openid offline_access", resource_metadata="{DISCOVERY}"'
 session = ContextVar("remote_session", default=None)
 mcp = FastMCP("Quiet Hours")
 

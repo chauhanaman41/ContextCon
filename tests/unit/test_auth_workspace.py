@@ -157,3 +157,22 @@ def test_authoritative_workspace_roles():
     assert member_roles({"is_owner": True, "roles": ["support"]}) == ALL_ROLES
     assert member_roles({"is_owner": False, "roles": ["support", "extra"]}) == ("support",)
     assert member_roles({"is_owner": False, "roles": []}) == ()
+
+
+def test_mcp_token_boundary(monkeypatch):
+    private, jwk = _generate_rsa_keypair()
+    issuer = "https://clerk.example.test"
+    resource = "https://api.example.test/mcp"
+    verifier = ClerkVerifier(issuer=issuer)
+    monkeypatch.setattr(verifier, "_fetch_jwks", lambda: {"key": RSAAlgorithm.from_jwk(jwk)})
+
+    def signed(aud, typ="at+jwt"):
+        return jwt.encode({"sub":"user_test","iss":issuer,"exp":int(time.time())+60,"aud":aud},
+                          private,algorithm="RS256",headers={"kid":"key","typ":typ})
+
+    assert verifier.verify(signed(resource),resource=resource).user_id=="user_test"
+    for token in [signed("other"), signed([resource,"other"]), signed(resource,"JWT")]:
+        with pytest.raises(AuthError):
+            verifier.verify(token,resource=resource)
+    with pytest.raises(AuthError):
+        verifier.verify(signed(resource))
