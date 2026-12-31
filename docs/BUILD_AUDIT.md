@@ -1,5 +1,35 @@
 # Quiet Hours implementation and live integration audit
 
+## Hosted workspace release
+
+[Quiet Hours](https://quiet-hours-self.vercel.app) runs on Vercel. The [Streamable HTTP MCP endpoint](https://quiet-hours-api.onrender.com/mcp) runs on Render. Use the [client setup guide](QUIET_AI.md) for authentication. A browser visit without credentials should return 401.
+
+The illustrated design uses a clickable owl to demonstrate contact decisions, simplified navigation, shared cards and typography, and motion preferences. The same design covers the account pages, invite flow, practice, campaign workspace, Quiet AI, documentation, evidence, service status, privacy, app map and experiment lab. Existing role restrictions and confirmation prompts remain in force.
+
+### Live evidence by build
+
+- **d703065** ran the hosted browser and two-cycle checks against Clerk development identities, AMP, Meko Cloud and inference. The owner opened all five work areas and their tabs at 1280 and 390 pixels. Policy and eight-account import survived reload. Quiet AI explained AC103's support hold and expanded to full screen. A restricted invitee joined, stayed in the permitted view on a privacy deep link, received a denial on a privacy tool and switched workspaces.
+- **Campaign test on d703065** exercised all 15 revisions, including holds and resolution, protection and release, opt-out, deletion, planning, approval, synthetic export, results, lesson approval and reimport. Of 88 synthetic accounts, each plan included 83. Cycle two recorded a lesson reference and used the approved variant for 81 of 81 activation accounts. Outcomes were assigned by variant to test learning. This provides no estimate of real conversion lift.
+- **eae9b33** fixed cramped desktop navigation, added intermediate width checks and separated MCP tool workers from the API thread pool. Public pages and interactions passed. The menu opened without overflow at 320, 390, 768 and 1024 pixels. Extended MCP testing failed on an unlabeled assertion after the support projection check. A separate signed-out check revealed an external hosted sign-in screen.
+- **b6455bb** configured the first-party sign-in and sign-up pages, preserved invite destinations and constrained five preset questions to their specific read-only intents. Added individual failure messages for the MCP checks. Local results were 123 passing Python tests and a successful Next.js production build. The Starlette TestClient deprecation warning remains.
+
+### Final hosted checks on b6455bb
+
+| Check | Observed result |
+| --- | --- |
+| Render and Vercel | Render reported the application commit live. Vercel served the new design and Clerk redirect behavior. |
+| [Browser regression](../ui/scripts/check-redesign.mjs) | All eight public routes passed at 1280 and 390 pixels. Desktop spacing passed at 1051, 1150, 1280 and 1366 pixels. The owl, carousel, tour, 404, search, language, theme, help, notifications, practice editing, undo and restore, import preview and evidence table passed. |
+| Sign-in | Chrome loaded the in-app sign-in form and preserved the requested tool or invitation path. A separate non-browser deployment poll expected a redirect on /tool and instead got HTTP 404. Use a browser for the protected document flow. |
+| [Clerk workspace](../ui/scripts/check-onboarding.mjs) | All five work areas and their tabs passed at both widths. Import, persistence, AC103 explanation, full-page Quiet AI, invitation acceptance, role denial and workspace switching passed. The final run removed two temporary Clerk identities. |
+| Remote authentication | Missing and invalid bearer tokens each returned 401 with a Bearer challenge. A disallowed origin returned 403. The invited lifecycle member could not query the privacy audience. |
+| Remote tools | Initialization, discovery of seven tools, workspace status, support-only profile, lifecycle audience and Quiet AI grounding passed. The public client submitted a draft, polled it to completion and verified a nonempty decision trace and a one-step revision increase via campaign review. The two-cycle test above used the workspace API. |
+
+To reproduce from ui, run `node scripts/check-redesign.mjs --hosted`, then `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --quiet --mcp` and `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --cycles`. These runs use live services and consume quota.
+
+### Scope
+
+Tests use synthetic data only. Temporary Clerk users are deleted by the test runner. Synthetic records and traces remain in AMP and Meko. Hosted clients need a current Clerk session JWT and a refresh mechanism. Interactive OAuth discovery is unavailable. Approval, export, deletion, policy changes and member administration remain outside the seven MCP tools. Production Clerk credentials, real customer delivery, exhaustive load testing and independent security certification are outside this verification.
+
 ## Quiet AI and application MCP verification
 
 The [new workspace assistant and MCP server](QUIET_AI.md) ran locally against live Meko Cloud, AMP, model inference and Clerk development accounts. This section records the pre-release checks.
