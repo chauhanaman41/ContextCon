@@ -3,11 +3,14 @@
 
 CREATE TABLE IF NOT EXISTS qh_control.user_workspaces (
     user_id text PRIMARY KEY,
-    workspace_id text NOT NULL UNIQUE,
+    workspace_id text NOT NULL,
     email text,
     display_name text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS user_workspaces_ws_idx
+    ON qh_control.user_workspaces (workspace_id);
 
 CREATE TABLE IF NOT EXISTS qh_control.workspace_members (
     workspace_id text NOT NULL,

@@ -6,20 +6,40 @@ export const dynamic = "force-dynamic";
 const API_BASE = process.env.QH_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
 const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
 
-function isAllowedHost(hostHeader: string | null, configured: URL): boolean {
+function allowedOriginList(): URL[] {
+  const raw = process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000";
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      try {
+        return new URL(s);
+      } catch {
+        return null;
+      }
+    })
+    .filter((u): u is URL => u !== null);
+}
+
+function isAllowedHost(hostHeader: string | null, list: URL[]): boolean {
   if (!hostHeader) return false;
-  if (hostHeader === configured.host) return true;
-  if (!LOOPBACK.has(configured.hostname)) return false;
-  const idx = hostHeader.lastIndexOf(":");
-  const reqHost = idx > -1 ? hostHeader.slice(0, idx) : hostHeader;
-  const reqPort = idx > -1 ? hostHeader.slice(idx + 1) : configured.protocol === "https:" ? "443" : "80";
-  const cfgPort = configured.port || (configured.protocol === "https:" ? "443" : "80");
-  return LOOPBACK.has(reqHost) && reqPort === cfgPort;
+  for (const configured of list) {
+    if (hostHeader === configured.host) return true;
+    if (!LOOPBACK.has(configured.hostname)) continue;
+    const idx = hostHeader.lastIndexOf(":");
+    const reqHost = idx > -1 ? hostHeader.slice(0, idx) : hostHeader;
+    const reqPort = idx > -1 ? hostHeader.slice(idx + 1) : configured.protocol === "https:" ? "443" : "80";
+    const cfgPort = configured.port || (configured.protocol === "https:" ? "443" : "80");
+    if (LOOPBACK.has(reqHost) && reqPort === cfgPort) return true;
+  }
+  return false;
 }
 
 export async function GET(request: NextRequest) {
-  const origin = new URL(process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000");
-  if (!isAllowedHost(request.headers.get("host"), origin)) return new Response(null, {status:403});
+  const list = allowedOriginList();
+  const primaryOrigin = list[0]?.origin || "http://localhost:3000";
+  if (!isAllowedHost(request.headers.get("host"), list)) return new Response(null, { status: 403 });
   const token = process.env.QH_OPERATOR_TOKEN;
   if (!token) {
     return new Response(
@@ -30,7 +50,7 @@ export async function GET(request: NextRequest) {
   const runId = request.nextUrl.searchParams.get("run_id") || "";
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${token}`);
-  headers.set("Origin", origin.origin);
+  headers.set("Origin", primaryOrigin);
   const lastEventId = request.headers.get("last-event-id");
   if (lastEventId) headers.set("Last-Event-ID", lastEventId);
 
