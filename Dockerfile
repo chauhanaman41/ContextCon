@@ -8,13 +8,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN pip install --no-cache-dir uv
 
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md AGENTS.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
 COPY db ./db
 COPY prompts ./prompts
-COPY schemas ./schemas
+COPY contracts ./contracts
 COPY data ./data
 COPY docs ./docs
 COPY reports ./reports
