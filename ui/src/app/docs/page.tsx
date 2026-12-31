@@ -4,24 +4,27 @@ import { DocsViewer, type DocEntry } from "@/components/docs-viewer";
 
 export const dynamic = "force-dynamic";
 
-const DOC_SOURCES: Array<{ slug: string; title: string; filename: string; group: string; relPath: string }> = [
-  { slug: "workspace", title: "Workspace guide", filename:"WORKSPACE.md", group:"Start Here",relPath:"docs/WORKSPACE.md" },
-  { slug: "readme", title: "README", filename: "README.md", group: "Start Here", relPath: "README.md" },
-  { slug: "agents", title: "Build Contract", filename: "AGENTS.md", group: "Start Here", relPath: "AGENTS.md" },
-  { slug: "meko", title: "Meko Cloud Contract", filename: "docs/MEKO.md", group: "Specifications", relPath: "docs/MEKO.md" },
-  { slug: "prd", title: "Product Requirements", filename: "docs/PRD.md", group: "Specifications", relPath: "docs/PRD.md" },
-  { slug: "architecture", title: "Architecture & UI", filename: "docs/ARCHITECTURE.md", group: "Specifications", relPath: "docs/ARCHITECTURE.md" },
-  { slug: "tdd", title: "Technical Design", filename: "docs/TDD.md", group: "Specifications", relPath: "docs/TDD.md" },
-  { slug: "decisions", title: "ADR Log", filename: "docs/DECISIONS.md", group: "Governance", relPath: "docs/DECISIONS.md" },
-  { slug: "demo", title: "Demo Storyboard", filename: "docs/DEMO.md", group: "Governance", relPath: "docs/DEMO.md" },
+const DOC_SOURCES: Array<{ slug: string; title: string; filename: string; group: string; bundled: string; relPath: string }> = [
+  { slug: "workspace", title: "Workspace guide", filename: "WORKSPACE.md", group: "Start Here", bundled: "src/content/docs/WORKSPACE.md", relPath: "docs/WORKSPACE.md" },
+  { slug: "readme", title: "README", filename: "README.md", group: "Start Here", bundled: "src/content/docs/README.md", relPath: "README.md" },
+  { slug: "agents", title: "Build Contract", filename: "AGENTS.md", group: "Start Here", bundled: "src/content/docs/AGENTS.md", relPath: "AGENTS.md" },
+  { slug: "meko", title: "Meko Cloud Contract", filename: "docs/MEKO.md", group: "Specifications", bundled: "src/content/docs/MEKO.md", relPath: "docs/MEKO.md" },
+  { slug: "prd", title: "Product Requirements", filename: "docs/PRD.md", group: "Specifications", bundled: "src/content/docs/PRD.md", relPath: "docs/PRD.md" },
+  { slug: "architecture", title: "Architecture & UI", filename: "docs/ARCHITECTURE.md", group: "Specifications", bundled: "src/content/docs/ARCHITECTURE.md", relPath: "docs/ARCHITECTURE.md" },
+  { slug: "tdd", title: "Technical Design", filename: "docs/TDD.md", group: "Specifications", bundled: "src/content/docs/TDD.md", relPath: "docs/TDD.md" },
+  { slug: "decisions", title: "ADR Log", filename: "docs/DECISIONS.md", group: "Governance", bundled: "src/content/docs/DECISIONS.md", relPath: "docs/DECISIONS.md" },
+  { slug: "demo", title: "Demo Storyboard", filename: "docs/DEMO.md", group: "Governance", bundled: "src/content/docs/DEMO.md", relPath: "docs/DEMO.md" },
 ];
 
 export default function DocsPage() {
-  const repoRoot = path.resolve(process.cwd(), "..");
+  const uiRoot = process.cwd();
+  const repoRoot = path.resolve(uiRoot, "..");
   const docs: DocEntry[] = [];
   for (const item of DOC_SOURCES) {
-    const full = path.join(repoRoot, item.relPath);
-    if (fs.existsSync(full)) {
+    const bundledPath = path.join(uiRoot, item.bundled);
+    const repoPath = path.join(repoRoot, item.relPath);
+    const full = fs.existsSync(bundledPath) ? bundledPath : fs.existsSync(repoPath) ? repoPath : null;
+    if (full) {
       docs.push({
         slug: item.slug,
         title: item.title,

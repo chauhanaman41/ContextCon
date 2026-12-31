@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import REPO_ROOT, Settings
+from src.auth import AuthError, ClerkVerifier, Principal, verify_bearer_token
 from src.db import AmpDatabaseRouter, OwnershipError, RunNotFoundError
 from src.domain.canonical import sha256_canonical
 from src.domain.contracts import ContractValidationError, validate_placeholders
@@ -117,38 +118,61 @@ def create_app(
     app.state.db_router = router
     app.state.verified_checks = checks_state
 
+    allowed_origins = [o.strip() for o in cfg.allowed_origin.split(",") if o.strip()] or ["http://localhost:3000"]
+    clerk_verifier = (
+        ClerkVerifier(
+            issuer=cfg.clerk_issuer,
+            jwks_url=cfg.clerk_jwks_url or None,
+            audience=cfg.clerk_audience or None,
+            authorized_parties=cfg.clerk_authorized_parties,
+        )
+        if cfg.clerk_issuer
+        else None
+    )
+    app.state.clerk_verifier = clerk_verifier
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[cfg.allowed_origin],
+        allow_origins=allowed_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
     )
 
-    def _require_operator(
+    def _require_principal(
         request: Request,
         authorization: str | None = Header(default=None),
-    ) -> str:
+    ) -> Principal:
         origin = request.headers.get("origin")
-        if origin and origin != cfg.allowed_origin:
+        if origin and origin not in allowed_origins:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origin not allowed")
-        if not cfg.qh_operator_token:
+        if not cfg.qh_operator_token and clerk_verifier is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Operator authentication token is not configured on server",
+                detail="Authentication is not configured on server",
             )
-        if not authorization or not authorization.startswith("Bearer "):
+        try:
+            return verify_bearer_token(
+                authorization,
+                operator_token=cfg.qh_operator_token,
+                owner_subject=cfg.qh_owner_subject,
+                clerk_verifier=clerk_verifier,
+            )
+        except AuthError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Missing operator bearer token",
-            )
-        presented = authorization[7:].strip()
-        if not hmac.compare_digest(presented, cfg.qh_operator_token):
+                detail=str(exc),
+            ) from exc
+
+    def _require_operator(
+        principal: Principal = Depends(_require_principal),
+    ) -> str:
+        if not principal.is_operator:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid operator bearer token",
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Operator token required for global lab administration endpoint",
             )
-        return cfg.qh_owner_subject
+        return principal.user_id
 
     def _require_idempotency_key(
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -606,7 +630,7 @@ def create_app(
         return {"slug": slug.lower(), "filename": path.name, "markdown": path.read_text(encoding="utf-8")}
 
     from src.services.workspace import install
-    install(app,cfg,router,_require_operator,_require_idempotency_key,workspace_test_id)
+    install(app,cfg,router,_require_operator,_require_idempotency_key,workspace_test_id,principal_dep=_require_principal)
     return app
 
 

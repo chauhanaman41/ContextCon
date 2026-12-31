@@ -218,3 +218,38 @@ button:disabled{opacity:.48;cursor:not-allowed}
 .chipBtn:disabled{opacity:.5;cursor:not-allowed}
 .deskInner .tableScroll{max-width:100%}
 .lab{overflow-x:clip}
+
+/* Auth, owner all-roles rail, and optional team invitations */
+.navActions{display:flex;align-items:center;gap:12px;flex-shrink:0}
+.navAuthBtn{background:none;border:0;cursor:pointer;font-size:14px}
+.authPanel{display:grid;align-content:center;gap:16px;padding:clamp(28px,5vw,56px);max-width:520px;margin:0 auto;width:100%}
+.authPanel h1{font-family:Georgia,"Times New Roman",serif;font-size:clamp(30px,4vw,42px);font-weight:400;letter-spacing:-.035em;color:#122f29;margin:0}
+.authPanel p{color:#4d5c55;font-size:15px;line-height:1.55;margin:0}
+.authFallback{padding:24px;border:1px dashed #cdd7ce;border-radius:14px;color:#4d5c55;font-size:14px}
+.welcomeTopRow{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.ownerBanner{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:12px;background:#eef5f1;border:1px solid #cfe0d6;color:#143f34;font-size:13px}
+.ownerCta{width:fit-content}
+.railRoles{margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,.12);display:grid;gap:4px}
+.railRoles small{font-size:10px;letter-spacing:.12em;opacity:.65;padding:0 10px 4px}
+.railRoleBtn{display:flex;align-items:center;gap:8px;background:none;border:0;color:inherit;text-align:left;padding:6px 10px;border-radius:8px;font-size:12.5px;opacity:.82;cursor:pointer;transition:background .15s,opacity .15s}
+.railRoleBtn:hover{background:rgba(255,255,255,.08);opacity:1}
+.railRoleBtn.active{background:rgba(255,255,255,.14);opacity:1;font-weight:600}
+.teamPanel{display:grid;gap:18px}
+.teamHeader{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.teamHeader h2{font-family:Georgia,"Times New Roman",serif;font-size:30px;font-weight:400;margin:4px 0 6px;color:#122f29}
+.teamHeader p{color:#4d5c55;font-size:14px;margin:0}
+.teamInviteForm{display:grid;gap:12px}
+.teamInviteForm h3,.teamPanel h3{display:flex;align-items:center;gap:8px;margin:0 0 4px}
+.teamRolePicker{display:grid;gap:8px;font-size:13px;font-weight:500;color:#24453a}
+.inviteLinkBox{padding:12px 14px;border-radius:12px;background:#f4f8f5;border:1px solid #d1e0d6;display:grid;gap:8px}
+.inviteLinkRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.inviteLinkRow code{font-size:12px;background:#fff;padding:6px 10px;border-radius:8px;border:1px solid #dde3db;overflow-wrap:anywhere;flex:1;min-width:200px}
+.teamList{display:grid;gap:8px}
+.teamRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid #e7ece6;border-radius:12px;background:#fbfcfa}
+.teamRow b{display:block;font-size:14px;color:#122f29}
+.teamRow small{display:block;font-size:12px;color:#5a6962}
+.teamMeta{display:flex;align-items:center;gap:8px}
+.teamBadge{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:500;background:#eef2ec;color:#2e473d}
+.teamBadge.owner,.teamBadge.accepted{background:#e4f2eb;color:#14523f}
+.teamBadge.pending{background:#fdf3dc;color:#7a5410}
+.teamBadge.revoked,.teamBadge.expired{background:#faeaea;color:#8a2c2c}

@@ -3,6 +3,7 @@
 import {useEffect,useState,useRef} from "react"
 import Link from "next/link"
 import {Wordmark} from "./site-nav"
+import {TeamPanel} from "./team-panel"
 import {roles} from "@/lib/roles"
 import {ArrowRight,BookOpen,Check,ChevronDown,Download,FileText,History,Layers,RefreshCw,Search,ShieldCheck,UploadCloud,X,AlertCircle,ArrowLeftRight,ClipboardList,Users} from "lucide-react"
 
@@ -95,13 +96,15 @@ function Importer({results,busy,approvedIds,submit}:{results?:boolean;busy:boole
  </section>
 }
 
-export function Desk({role,name,leave,switchRole}:{role:Role;name:string;leave:()=>void;switchRole?:(roleId:string)=>void}){
- const [tab,select]=useState(0),[data,set]=useState<Data>(),[busy,wait]=useState(false),[busyAction,setBusyAction]=useState(""),[elapsed,setElapsed]=useState(0)
+export function Desk({role,name,leave,switchRole,workspaceId,isOwner,grantedRoles}:{role:Role;name:string;leave:()=>void;switchRole?:(roleId:string)=>void;workspaceId?:string|null;isOwner?:boolean;grantedRoles?:string[]}){
+ const [tab,select]=useState(0),[showTeam,setShowTeam]=useState(false),[data,set]=useState<Data>(),[busy,wait]=useState(false),[busyAction,setBusyAction]=useState(""),[elapsed,setElapsed]=useState(0)
  const [error,fail]=useState(""),[notice,say]=useState(""),[search,query]=useState(""),[filter,filterBy]=useState("All")
  const [confirm,ask]=useState<{label:string;action:string;payload:object;detail:string}>()
  const retry=useRef({body:"",key:""})
- const title=role.tabs[tab],id=role.id
- const go=(n:number)=>{select(n);query("");filterBy("All");say("");fail("")}
+ const title=showTeam?"Team & invites":role.tabs[tab],id=role.id
+ const wsQs=workspaceId?"&workspace_id="+encodeURIComponent(workspaceId):""
+ const wsOnlyQs=workspaceId?"?workspace_id="+encodeURIComponent(workspaceId):""
+ const go=(n:number)=>{setShowTeam(false);select(n);query("");filterBy("All");say("");fail("")}
 
  useEffect(()=>{
   if(!busy){setElapsed(0);return}
@@ -116,9 +119,36 @@ export function Desk({role,name,leave,switchRole}:{role:Role;name:string;leave:(
   try{
    const body=JSON.stringify({action,role:id,revision:data?.revision,...payload})
    if(action&&retry.current.body!==body)retry.current={body,key:crypto.randomUUID()}
-   const r=await fetch("/api/proxy/workspace"+(action?"":"?role="+id),action?{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":retry.current.key},body}:{cache:"no-store"})
-   const result=await r.json()
-   if(!r.ok)throw Error(typeof result.detail==="string"?result.detail:"Check your inputs and try again.")
+   const useAsyncJob=action==="plan"||action==="accept"||action==="results"
+   let result:any
+   if(useAsyncJob){
+    const startRes=await fetch("/api/proxy/workspace/jobs"+wsOnlyQs,{
+     method:"POST",
+     headers:{"Content-Type":"application/json","Idempotency-Key":retry.current.key},
+     body,
+    })
+    const startData=await startRes.json()
+    if(!startRes.ok)throw Error(typeof startData.detail==="string"?startData.detail:"Could not start multi-agent job.")
+    if(startRes.status===202&&startData.job_id){
+     const deadline=Date.now()+15*60_000
+     let job:any=startData
+     while(job.status==="queued"||job.status==="running"){
+      if(Date.now()>deadline)throw Error("Multi-agent run is still processing. Refresh the workspace shortly.")
+      await new Promise(res=>setTimeout(res,2500))
+      const pollRes=await fetch(`/api/proxy/workspace/jobs/${encodeURIComponent(startData.job_id)}${wsOnlyQs}`,{cache:"no-store"})
+      job=await pollRes.json()
+      if(!pollRes.ok)throw Error(typeof job.detail==="string"?job.detail:"Unable to check job status.")
+     }
+     if(job.status==="failed")throw Error(typeof job.error==="string"?job.error:"Multi-agent job failed.")
+     result=job.result
+    }else{
+     result=startData
+    }
+   }else{
+    const r=await fetch("/api/proxy/workspace"+(action?wsOnlyQs:"?role="+id+wsQs),action?{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":retry.current.key},body}:{cache:"no-store"})
+    result=await r.json()
+    if(!r.ok)throw Error(typeof result.detail==="string"?result.detail:"Check your inputs and try again.")
+   }
    set(result);filterBy("All");retry.current={body:"",key:""}
    if(action==="export")download(result)
    if(action)say(action==="export"?"Reviewed CSV prepared. Recheck holds in your CRM before using it.":action==="approve"?"Plan approved. No messages have been sent.":action==="plan"?"Draft plan created with Meko Cloud.":action==="policy"?"Contact policy saved.":action==="import"?"CRM snapshot imported.":"Workspace updated.")
@@ -161,12 +191,27 @@ export function Desk({role,name,leave,switchRole}:{role:Role;name:string;leave:(
  return <div className="workspace">
  <aside className="rail"><Wordmark/>
  <button className="profile" onClick={leave}><div className="avatar">{Array.from(name)[0].toUpperCase()}</div><div><b>{name}</b><small>{role.title}</small></div><ChevronDown size={16}/></button>
- <nav>{role.tabs.map((t,i)=>{const Icon=i===0?role.icon:tabIcons[i];return <button onClick={()=>go(i)} aria-current={tab===i?"page":undefined} key={t}><Icon size={18}/>{t}</button>})}</nav>
+ <nav>
+  {role.tabs.map((t,i)=>{const Icon=i===0?role.icon:tabIcons[i];return <button onClick={()=>go(i)} aria-current={!showTeam&&tab===i?"page":undefined} key={t}><Icon size={18}/>{t}</button>})}
+  <button onClick={()=>{setShowTeam(true);say("");fail("")}} aria-current={showTeam?"page":undefined}><Users size={18}/>Team &amp; invites</button>
+ </nav>
+ {switchRole&&(isOwner||(grantedRoles&&grantedRoles.length>1))&&(
+  <div className="railRoles" aria-label="Switch workspace role">
+   <small>{isOwner?"ALL ROLES (OWNER)":"YOUR ROLES"}</small>
+   {roles.filter(r=>!grantedRoles||grantedRoles.includes(r.id)).map(r=>(
+    <button key={r.id} type="button" className={"railRoleBtn"+(!showTeam&&r.id===id?" active":"")} onClick={()=>switchRole(r.id)}>
+     <r.icon size={14}/><span>{r.title}</span>
+    </button>
+   ))}
+  </div>
+ )}
  <div className="railEnd"><Link href="/docs"><FileText size={17}/>Field guide</Link><button onClick={leave}><ArrowLeftRight size={17}/>Switch role</button></div>
  </aside>
  <section className="deskBody">
- <div className="topline"><span>{role.title} / <b>{title}</b></span><button className="iconBtn" title="Refresh workspace" aria-label="Refresh workspace" disabled={busy} onClick={()=>sync()}><RefreshCw className={busy?"animate-spin":""}/></button></div>
- <div className="deskInner doc-fade-in" key={title}><div className="kicker">{tab===0?"WELCOME, "+name.toUpperCase():role.title.toUpperCase()}</div>
+ <div className="topline"><span>{showTeam?"Workspace":role.title} / <b>{title}</b></span><button className="iconBtn" title="Refresh workspace" aria-label="Refresh workspace" disabled={busy} onClick={()=>sync()}><RefreshCw className={busy?"animate-spin":""}/></button></div>
+ <div className="deskInner doc-fade-in" key={title}>
+ {showTeam?<TeamPanel workspaceId={workspaceId}/>:<>
+ <div className="kicker">{tab===0?"WELCOME, "+name.toUpperCase():role.title.toUpperCase()}</div>
  <h1>{title}</h1><p>{intros[title]}</p>
  {error&&<div className="errorBox" role="alert"><AlertCircle/><div><b>Couldn’t complete this request</b><p>{error}</p><button onClick={()=>sync()}>Refresh workspace</button> · <Link href="/docs">Setup guide</Link></div></div>}
  {busy&&<p role="status" className="notice">{statusText}</p>}
@@ -226,6 +271,7 @@ export function Desk({role,name,leave,switchRole}:{role:Role;name:string;leave:(
  <tbody>{found.map(r=><tr key={r.account}>{Object.entries(r).map(([k,v])=><td key={k}>{k===col?<span className={"tag "+(["yes","Eligible","none","resolved","direct"].includes(v)?"good":"")}>{fmt(v)}</span>:String(v)}</td>)}{!["lifecycle","operations"].includes(id)&&<td>{rowAction(r)}</td>}</tr>)}</tbody></table></div>:<div className="empty"><ShieldCheck/>No matching accounts.{tab===0&&(id==="support"||id==="sales")&&<button className="rowLink" onClick={()=>go(1)}>View all accounts</button>}</div>}
  </section>}
  <small className="reference">{data.snapshot&&"CRM snapshot · "+new Date(data.snapshot).toLocaleString()+" · "}Meko AMP · Revision {data.revision} · Planning only · No outbound delivery</small></>}
+ </>}
  </div></section>
  {confirm&&<dialog className="confirmation" ref={node=>{if(node&&!node.open)node.showModal()}} onCancel={()=>ask(undefined)}>
  <div className="sectionTitle"><h3>{confirm.label}</h3><button aria-label="Cancel" onClick={()=>ask(undefined)}><X size={18}/></button></div><p>{confirm.detail}</p><div className="inlineActions"><button className="secondary" onClick={()=>ask(undefined)}>Cancel</button><button className="pill" onClick={()=>{ask(undefined);void sync(confirm.action,confirm.payload)}}>Confirm</button></div></dialog>}

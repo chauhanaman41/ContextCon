@@ -5,9 +5,30 @@ from datetime import datetime,timezone,timedelta
 import json
 import hmac
 import re
-from fastapi import HTTPException
+import threading
+from fastapi import Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 import psycopg
 from psycopg.types.json import Jsonb
+from src.auth.clerk import Principal
+from src.services.auth_workspace import (
+    ALL_ROLES,
+    InviteError,
+    PermissionDeniedError,
+    RateLimitError,
+    WorkspaceMembership,
+    accept_invite,
+    create_invite,
+    create_job,
+    enforce_rate_limit,
+    ensure_membership,
+    get_job,
+    list_team,
+    list_user_workspaces,
+    remove_member,
+    revoke_invite,
+    update_job,
+)
 from src.adapters.meko.adapter import (
     ApprovedKnowledgeFilter,
     MekoAccessDeniedError,
@@ -286,28 +307,65 @@ def view(state,role):
     return result
 
 
-def install(app,cfg,db,operator,idem,test_id=None):
-    from fastapi import Depends
-    tenant = cfg.meko_ops_datapack_id
+def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
+    base_tenant = cfg.meko_ops_datapack_id
     if test_id:
-        tenant += ":integration:" + test_id
-    def execute(actor,role,cmd=None,key=None):
-        if not cfg.workspace_roles:
-            raise HTTPException(
-                403,
-                "No workspace roles are granted. Set QH_WORKSPACE_ROLES (e.g. lifecycle,operations,support,sales,privacy) in .env and restart the backend.",
+        base_tenant += ":integration:" + test_id
+
+    if principal_dep is None:
+        def principal_dep(actor: str = Depends(operator)) -> Principal:
+            return Principal(user_id=actor, is_operator=True)
+
+    class InviteCreateBody(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        email: str = Field(min_length=3, max_length=254)
+        roles: list[Role] = Field(min_length=1, max_length=5)
+
+    class InviteAcceptBody(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        token: str = Field(min_length=16, max_length=200)
+
+    def _resolve_membership(c, principal: Principal, requested_ws: str | None = None) -> WorkspaceMembership:
+        if principal.is_operator:
+            return ensure_membership(
+                c, principal, base_tenant=base_tenant, operator_roles=cfg.workspace_roles
             )
-        if role not in cfg.workspace_roles or cmd and cmd.action not in RIGHTS[role]:
-            raise HTTPException(403,"This operator has no grant for that workspace action.")
-        if not cfg.holdout_hmac_secret or not tenant:
+        return ensure_membership(
+            c,
+            principal,
+            base_tenant=base_tenant,
+            operator_roles=cfg.workspace_roles,
+            requested_workspace_id=requested_ws,
+        )
+
+    def _execute_in_workspace(principal: Principal, role: Role, cmd=None, key=None, requested_ws: str | None = None):
+        if not cfg.holdout_hmac_secret or not base_tenant:
             raise HTTPException(503,"Workspace configuration is incomplete.")
         def seal(value):
             return hmac.digest(cfg.holdout_hmac_secret.encode(),value.encode(),"sha256").hex()
         try:
             with db.connection("app_rw") as c:
-                # A read can safely show the last committed revision while an agent is working.
-                # Only commands need to create and serialize changes to a tenant's state.
+                member = _resolve_membership(c, principal, requested_ws)
+                tenant = member.tenant_key
+                if not member.roles:
+                    raise HTTPException(
+                        403,
+                        "No workspace roles are granted. Set QH_WORKSPACE_ROLES (e.g. lifecycle,operations,support,sales,privacy) in .env and restart the backend."
+                        if principal.is_operator
+                        else "You have no roles granted in this workspace.",
+                    )
+                if role not in member.roles or (cmd and cmd.action not in RIGHTS[role]):
+                    raise HTTPException(403,"You do not have permission for that workspace action.")
                 if cmd:
+                    if not principal.is_operator:
+                        enforce_rate_limit(
+                            c,
+                            workspace_id=member.workspace_id,
+                            user_id=principal.user_id,
+                            action=cmd.action,
+                            plan_limit_per_hour=cfg.plan_rate_limit_per_hour,
+                            mutation_limit_per_minute=cfg.mutation_rate_limit_per_minute,
+                        )
                     c.execute("INSERT INTO qh_control.crm_workspace(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
                 query = "SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s"
                 record = c.execute(query + (" FOR UPDATE" if cmd else ""),(tenant,)).fetchone()
@@ -319,7 +377,7 @@ def install(app,cfg,db,operator,idem,test_id=None):
                     invalidate(state)
                 action,kh,rh = "view",None,None
                 if cmd:
-                    kh = seal(actor+":"+key)
+                    kh = seal(principal.user_id+":"+key)
                     rh = seal(cmd.model_dump_json())
                     old = c.execute("SELECT request_hash,revision FROM qh_control.crm_audit WHERE tenant=%s AND key_hash=%s",(tenant,kh)).fetchone()
                     if old and old["request_hash"]!=rh:
@@ -329,8 +387,6 @@ def install(app,cfg,db,operator,idem,test_id=None):
                             raise HTTPException(409,"Workspace changed. Refresh before continuing.")
                         action = cmd.action
                         if action == "plan":
-                            # A dedicated connection owns this lock until close. Release the
-                            # row lock so support and consent edits can preempt inference.
                             locked = c.execute(
                                 "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired",
                                 ("crm-plan:"+tenant,),
@@ -355,10 +411,14 @@ def install(app,cfg,db,operator,idem,test_id=None):
                     result["audit"]=c.execute("""SELECT actor,role_name,action,scope,at FROM qh_control.crm_audit
                         WHERE tenant=%s ORDER BY id DESC LIMIT 100""",(tenant,)).fetchall()
                 c.execute("""INSERT INTO qh_control.crm_audit(tenant,actor,role_name,action,scope,key_hash,request_hash,revision)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",(tenant,actor,role,action,", ".join(FIELDS[role]),kh,rh,rev))
-                return {**result,"revision":rev}
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",(tenant,principal.user_id,role,action,", ".join(FIELDS[role]),kh,rh,rev))
+                return {**result,"revision":rev,"workspace_id":member.workspace_id}
         except HTTPException:
             raise
+        except RateLimitError as exc:
+            raise HTTPException(429,str(exc)) from exc
+        except PermissionDeniedError as exc:
+            raise HTTPException(403,str(exc)) from exc
         except PendingWrite as exc:
             raise HTTPException(409,"Reconcile pending operation "+str(exc)) from exc
         except ValueError as exc:
@@ -366,8 +426,210 @@ def install(app,cfg,db,operator,idem,test_id=None):
         except Exception as exc:
             raise HTTPException(503,_friendly_workspace_error(exc)) from exc
 
+    def _run_job_bg(job_id: str, principal: Principal, body: Command, key: str, requested_ws: str | None) -> None:
+        try:
+            with db.connection("app_rw") as c:
+                update_job(c, job_id, status="running", progress=f"Running {body.action} with specialist agents...")
+            result = _execute_in_workspace(principal, body.role, body, key, requested_ws)
+            with db.connection("app_rw") as c:
+                update_job(c, job_id, status="completed", progress="Completed", result=result)
+        except HTTPException as exc:
+            with db.connection("app_rw") as c:
+                update_job(c, job_id, status="failed", progress="Failed", error=str(exc.detail))
+        except Exception as exc:
+            with db.connection("app_rw") as c:
+                update_job(c, job_id, status="failed", progress="Failed", error=_friendly_workspace_error(exc))
+
+    @app.get("/api/v1/workspace/me")
+    def workspace_me(
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+    ):
+        if principal.is_operator:
+            return {
+                "user_id": principal.user_id,
+                "email": principal.email,
+                "display_name": principal.display_name or "Operator",
+                "workspace_id": "operator_default",
+                "is_owner": True,
+                "roles": sorted(cfg.workspace_roles),
+                "workspaces": [{"workspace_id": "operator_default", "is_owner": True, "roles": sorted(cfg.workspace_roles)}],
+                "auth_mode": "operator",
+            }
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                workspaces = list_user_workspaces(c, principal.user_id)
+                return {
+                    "user_id": member.user_id,
+                    "email": member.email,
+                    "display_name": member.display_name,
+                    "workspace_id": member.workspace_id,
+                    "is_owner": member.is_owner,
+                    "roles": list(member.roles),
+                    "workspaces": workspaces,
+                    "auth_mode": "clerk",
+                }
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
+    @app.get("/api/v1/workspace/team")
+    def workspace_team(
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+    ):
+        if principal.is_operator:
+            return {
+                "workspace_id": "operator_default",
+                "is_owner": True,
+                "members": [{"user_id": principal.user_id, "email": None, "display_name": "Operator", "is_owner": True, "roles": sorted(cfg.workspace_roles)}],
+                "invites": [],
+            }
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                return list_team(c, member)
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
+    @app.post("/api/v1/workspace/invites", status_code=201)
+    def workspace_invite_create(
+        body: InviteCreateBody,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+        key: str = Depends(idem),
+    ):
+        if principal.is_operator:
+            raise HTTPException(403, "Invitations require a signed-in Clerk workspace owner.")
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                return create_invite(
+                    c, member, email=body.email, roles=list(body.roles), ttl_hours=cfg.invite_ttl_hours
+                )
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except InviteError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
+    @app.post("/api/v1/workspace/invites/{invite_id}/revoke")
+    def workspace_invite_revoke(
+        invite_id: str,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+        key: str = Depends(idem),
+    ):
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                return revoke_invite(c, member, invite_id)
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except InviteError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
+    @app.post("/api/v1/workspace/members/{target_user_id}/remove")
+    def workspace_member_remove(
+        target_user_id: str,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+        key: str = Depends(idem),
+    ):
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                return remove_member(c, member, target_user_id)
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except InviteError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
+    @app.post("/api/v1/workspace/invites/accept")
+    def workspace_invite_accept(
+        body: InviteAcceptBody,
+        principal: Principal = Depends(principal_dep),
+        key: str = Depends(idem),
+    ):
+        try:
+            with db.connection("app_rw") as c:
+                return accept_invite(c, principal, body.token)
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except InviteError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
+    @app.post("/api/v1/workspace/jobs", status_code=202)
+    def workspace_job_start(
+        body: Command,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+        key: str = Depends(idem),
+    ):
+        if body.action not in ("plan", "accept", "results"):
+            raise HTTPException(422, "Only multi-agent actions (plan, accept, results) use async jobs.")
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                if body.role not in member.roles or body.action not in RIGHTS[body.role]:
+                    raise HTTPException(403, "You do not have permission for that workspace action.")
+                job_id = create_job(
+                    c,
+                    workspace_id=member.workspace_id,
+                    action=body.action,
+                    role_name=body.role,
+                    actor=principal.user_id,
+                )
+        except HTTPException:
+            raise
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+        thread = threading.Thread(
+            target=_run_job_bg,
+            args=(job_id, principal, body, key, workspace_id),
+            daemon=True,
+        )
+        thread.start()
+        return {"job_id": job_id, "status": "queued", "action": body.action}
+
+    @app.get("/api/v1/workspace/jobs/{job_id}")
+    def workspace_job_status(
+        job_id: str,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+    ):
+        try:
+            with db.connection("app_rw") as c:
+                member = _resolve_membership(c, principal, workspace_id)
+                job = get_job(c, member.workspace_id, job_id)
+                if not job:
+                    raise HTTPException(404, "Job not found.")
+                return job
+        except HTTPException:
+            raise
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503, _friendly_workspace_error(exc)) from exc
+
     @app.get("/api/v1/workspace/status")
-    def workspace_status(actor: str=Depends(operator)):
+    def workspace_status(
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+    ):
         specialists = ("research","segmentation","copy","channel","analytics")
         keys_ready = all(
             bool(cfg.agent_keys.get(k))
@@ -375,8 +637,10 @@ def install(app,cfg,db,operator,idem,test_id=None):
             for k in specialists
         )
         status_info = {
-            "operator": actor,
-            "granted_roles": sorted(cfg.workspace_roles),
+            "operator": principal.user_id,
+            "workspace_id": None,
+            "is_owner": principal.is_operator,
+            "granted_roles": sorted(cfg.workspace_roles) if principal.is_operator else [],
             "specialist_keys_configured": keys_ready,
             "amp_reachable": False,
             "amp_error": None,
@@ -387,16 +651,20 @@ def install(app,cfg,db,operator,idem,test_id=None):
             "plan_status": "unplanned",
             "revision": 0,
         }
-        if not cfg.holdout_hmac_secret or not tenant:
+        if not cfg.holdout_hmac_secret or not base_tenant:
             status_info["amp_error"] = "Workspace configuration is incomplete."
             return status_info
         try:
             with db.connection("app_rw", connect_timeout=5) as c:
+                member = _resolve_membership(c, principal, workspace_id)
                 rec = c.execute(
                     "SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s",
-                    (tenant,),
+                    (member.tenant_key,),
                 ).fetchone()
             status_info["amp_reachable"] = True
+            status_info["workspace_id"] = member.workspace_id
+            status_info["is_owner"] = member.is_owner
+            status_info["granted_roles"] = list(member.roles)
             if rec:
                 st = rec["state"] or {}
                 policy = st.get("policy")
@@ -419,14 +687,25 @@ def install(app,cfg,db,operator,idem,test_id=None):
                     "eligible_count": eligible,
                     "plan_status": st.get("status", "unplanned"),
                 })
+        except PermissionDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
         except Exception as exc:
             status_info["amp_error"] = _friendly_workspace_error(exc)
         return status_info
 
     @app.get("/api/v1/workspace")
-    def workspace(role: Role,actor: str=Depends(operator)):
-        return execute(actor,role)
+    def workspace(
+        role: Role,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+    ):
+        return _execute_in_workspace(principal, role, requested_ws=workspace_id)
 
     @app.post("/api/v1/workspace")
-    def update_workspace(body: Command,actor: str=Depends(operator),key: str=Depends(idem)):
-        return execute(actor,body.role,body,key)
+    def update_workspace(
+        body: Command,
+        workspace_id: str | None = Query(default=None),
+        principal: Principal = Depends(principal_dep),
+        key: str = Depends(idem),
+    ):
+        return _execute_in_workspace(principal, body.role, body, key, requested_ws=workspace_id)

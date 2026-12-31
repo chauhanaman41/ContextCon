@@ -1,4 +1,4 @@
-import report from "../../../../reports/seed-101.json"
+import report from "../../content/samples/seed-101.json"
 import Link from "next/link"
 import {ArrowRight} from "lucide-react"
 export default function Evidence(){

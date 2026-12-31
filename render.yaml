@@ -1,0 +1,70 @@
+services:
+  - type: web
+    name: quiet-hours-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/docs
+    envVars:
+      - key: QH_MODE
+        value: meko_cloud
+      - key: QH_ALLOWED_ORIGIN
+        sync: false
+      - key: CLERK_ISSUER
+        sync: false
+      - key: CLERK_AUTHORIZED_PARTIES
+        sync: false
+      - key: QH_OPERATOR_TOKEN
+        sync: false
+      - key: HOLDOUT_HMAC_SECRET
+        sync: false
+      - key: MEKO_API_URL
+        value: https://mcp.mekodata.ai/mcp
+      - key: MEKO_OWNER_API_KEY
+        sync: false
+      - key: MEKO_AGENTS_API_KEY
+        sync: false
+      - key: MEKO_BRAND_DATAPACK_ID
+        sync: false
+      - key: MEKO_RAW_DATAPACK_ID
+        sync: false
+      - key: MEKO_OPS_DATAPACK_ID
+        sync: false
+      - key: MEKO_AMP_DATABASE_ID
+        sync: false
+      - key: MEKO_AMP_WRITER_HOST
+        sync: false
+      - key: MEKO_AMP_WRITER_PORT
+        sync: false
+      - key: MEKO_DEPLOYMENT_SHA256
+        sync: false
+      - key: MEKO_MANIFEST_KEY
+        sync: false
+      - key: AMP_POSTGRES_DSN
+        sync: false
+      - key: ANALYST_DSN
+        sync: false
+      - key: GUARD_DSN
+        sync: false
+      - key: HYDRATOR_DSN
+        sync: false
+      - key: MEASUREMENT_DSN
+        sync: false
+      - key: MODEL_BASE_URL
+        sync: false
+      - key: MODEL_ID
+        sync: false
+      - key: MODEL_API_KEY
+        sync: false
+      - key: QH_WORKSPACE_ROLES
+        value: lifecycle,operations,support,sales,privacy
+      - key: MEKO_RESEARCH_KEY
+        sync: false
+      - key: MEKO_SEGMENTATION_KEY
+        sync: false
+      - key: MEKO_COPY_KEY
+        sync: false
+      - key: MEKO_CHANNEL_KEY
+        sync: false
+      - key: MEKO_ANALYTICS_KEY
+        sync: false

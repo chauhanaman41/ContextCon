@@ -96,6 +96,13 @@ class Settings:
     guard_wall_ms: int = 800
     workspace_roles: tuple[str,...] = ()
     agent_keys: dict[str,str] = field(default_factory=dict,repr=False)
+    clerk_issuer: str = ""
+    clerk_jwks_url: str = ""
+    clerk_audience: str = ""
+    clerk_authorized_parties: tuple[str, ...] = ()
+    plan_rate_limit_per_hour: int = 6
+    mutation_rate_limit_per_minute: int = 30
+    invite_ttl_hours: int = 72
 
     @classmethod
     def from_env(
@@ -152,6 +159,15 @@ class Settings:
             model_api_key=get("MODEL_API_KEY"),
             allowed_origin=get("QH_ALLOWED_ORIGIN", "http://localhost:3000"),
             guard_wall_ms=wall_val,
+            clerk_issuer=get("CLERK_ISSUER"),
+            clerk_jwks_url=get("CLERK_JWKS_URL"),
+            clerk_audience=get("CLERK_AUDIENCE"),
+            clerk_authorized_parties=tuple(
+                p.strip() for p in get("CLERK_AUTHORIZED_PARTIES").split(",") if p.strip()
+            ),
+            plan_rate_limit_per_hour=max(1, int(get("QH_PLAN_RATE_LIMIT_PER_HOUR", "6") or "6")),
+            mutation_rate_limit_per_minute=max(1, int(get("QH_MUTATION_RATE_LIMIT_PER_MINUTE", "30") or "30")),
+            invite_ttl_hours=max(1, min(720, int(get("QH_INVITE_TTL_HOURS", "72") or "72"))),
         )
 
     def secret_values(self) -> tuple[str, ...]:

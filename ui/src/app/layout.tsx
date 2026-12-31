@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import { ClerkProvider } from "@clerk/nextjs";
+import { shadcn } from "@clerk/ui/themes";
 import { SiteNav } from "@/components/site-nav";
 import "./globals.css";
 import "./product.css";
@@ -14,12 +16,34 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const clerkEnabled = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
+  const content = (
+    <>
+      <SiteNav />
+      <main>{children}</main>
+    </>
+  );
+
   return (
     <html lang="en" className={`${inter.variable} ${mono.variable}`}>
       <body className="min-h-screen font-sans">
-        <SiteNav />
-        <main>{children}</main>
-
+        {clerkEnabled ? (
+          <ClerkProvider
+            appearance={{
+              theme: shadcn,
+              variables: {
+                colorPrimary: "#195849",
+                colorBackground: "#ffffff",
+                colorForeground: "#122f29",
+                borderRadius: "0.75rem",
+              },
+            }}
+          >
+            {content}
+          </ClerkProvider>
+        ) : (
+          content
+        )}
       </body>
     </html>
   );

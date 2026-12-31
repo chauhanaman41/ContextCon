@@ -1,0 +1,24 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_SYSTEM_PYTHON=1
+
+RUN pip install --no-cache-dir uv
+
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev
+
+COPY src ./src
+COPY db ./db
+COPY prompts ./prompts
+COPY schemas ./schemas
+COPY data ./data
+COPY docs ./docs
+COPY reports ./reports
+
+EXPOSE 10000
+
+CMD ["sh", "-c", "uv run --no-sync uvicorn src.api.main:app --host 0.0.0.0 --port ${PORT:-10000}"]
