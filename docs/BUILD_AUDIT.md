@@ -1,5 +1,49 @@
 # Quiet Hours implementation and live integration audit
 
+## Frontend redesign & UX coverage audit
+
+Redesigned the complete Quiet Hours frontend across all existing and new routes while preserving the warm-paper/deep-pine/Georgia-serif identity, Clerk direct workspace entry, server-enforced role isolation, pseudonymous Account ID boundary, and honest `[Simulated]` labelling.
+
+### New & redesigned routes
+
+| Route | Purpose |
+| --- | --- |
+| `/` | Redesigned home with **Practice mode (no sign-in)**, **Start guided tour**, play/pause example carousel, 3-step flow, 5-team cards, Seed 101 snapshot, and footer links. |
+| `/practice` | Zero-auth browser sandbox with sample data, one-click reset, blank start, policy templates, single-column validated forms with review step & autosave drafts, `RichDataTable`, card view, record side panel, version history, lock/archive, Recycle bin & restore, Undo/Redo (`Ctrl+Z`/`Ctrl+Shift+Z`), dashboard chart/table toggle, CSV import wizard (column matching, dry-run, rejected-row CSV, import history & undo), and JSON backup download. **Writes nothing to AMP and sends no emails.** |
+| `/tool` | Upgraded Clerk workspace with collapsible sidebar, breadcrumbs, home link, global search (`Ctrl+K`), notifications bell, help (`?`), settings, theme toggle, connection status pill, read-only mode, setup progress bar, policy presets, inline validation, autosave warning, `RichDataTable`, account side panel, async job progress bar with Stop waiting, undo prompts on reversible hold/protection actions, error reference codes (`QH-XXXX`), and upgraded Team & invites (role presets, email-typo suggestion, resend expired link, external sharing note). |
+| `/evidence` | Seed 101 simulated results with KPI definitions, labelled chart/table toggle, segment highlight, CSV/Excel/JSON export, and print view. |
+| `/docs` | Field guide with sidebar search, mobile selector, Copy Markdown, Prev/Next navigation, and print-friendly layout. |
+| `/status` | Live check against `/api/proxy/workspace/status` (response time, proxy, AMP, Meko specialist keys), browser compatibility note, and Render cold-start guidance. |
+| `/privacy` | Plain-language data notice, retention rules, personal browser-data JSON download, account closure steps, and accessibility commitment. |
+| `/map` | Visual directory of every route and workspace area with role access labels. |
+| `/lab` | Advanced research lab kept separated from everyday planning. |
+| `/_not-found` | Friendly 404 page with Home, Practice mode, App map, and Workspace links. |
+
+### Honest UX checklist disposition (16 categories)
+
+- **Implemented in live app UI:** Welcome & direct entry, role tailoring, Practice mode, skip/resume/replay walkthrough, setup checklist & progress bar, templates, blank start, early import, sensible defaults, language picker (`en`/`hi`/`es`), date/number/currency/time-zone formats, clear next step, collapsible sidebar, breadcrumbs, home link, consistent layout, global search (`Ctrl+K`, partial + typo-tolerant, recent searches, match highlight), friendly 404, visual app map, separated advanced lab, plain language & glossary, tooltips, `Yes`/`No` & `Not provided`, sentence-case labels, neutral errors with reference codes & copyable report, retry & offline banner, single-column validated forms with review step, autosave & unsaved warning, email-typo suggestion, flexible date parsing (blocks impossible dates), numeric keypad, duplicate & unusual-amount warnings, Undo/Redo, Recycle bin & restore (Practice), archive & lock (Practice), version history & restore (Practice), safe confirmation defaults naming the item, double-submit prevention, optimistic concurrency (`409`), read-only mode, notifications centre (quiet defaults, quiet hours, unread count, mark all read, snooze, test notice, history), `RichDataTable` (choose/reset/reorder/resize columns, sticky header & first column, comfortable/compact spacing, zebra & hover, pagination, rows/page, first/last, checkboxes & bulk preview bar, sentence filters, chips, saved & ready-made searches, card view, totals, print, CSV/Excel/PDF export with UTF-8 BOM & leading-zero protection), Help drawer (contextual help, searchable articles, helpfulness ratings, glossary, FAQs, shortcuts, troubleshooting, what's new, printable quick-start, local feedback/accessibility/support request tracker), Basic/Advanced mode, presets, searchable settings, custom org terms, high-contrast Light/Dark themes, adjustable text sizes (`normal`/`large`/`xlarge`), reduced motion, low data mode, skip-to-content link, pinch-to-zoom enabled, focus outlines, print stylesheet.
+- **Honestly not fabricated / external or human-process items:** Clerk Production (`pk_live_`/`sk_live_`) requires a custom domain owned by the user (`*.vercel.app` is rejected by Clerk); real email delivery/unsubscribe/scheduled email digests/invite emails require an outbound mail provider; recorded welcome/how-to videos with audio transcripts require real recorded media (replaced honestly with an interactive captioned step-by-step walkthrough); live chat/phone support requires a staffed support desk (replaced honestly with a local copyable request tracker and support-hours note); postal address lookup is intentionally omitted because Quiet Hours stores pseudonymous Account IDs only; server-side load tests, real-world user interviews, paper sketches, and assistive-technology audits remain human/external activities.
+
+### Verification
+
+- `uv run pytest -q`: **105 passed** (1 Starlette `TestClient` httpx deprecation warning).
+- `npm.cmd --prefix ui run typecheck` + `npm.cmd --prefix ui run build`: **exit 0** (14 static pages, zero TS/lint errors).
+- `node ui/scripts/check-redesign.mjs`: verifies all 8 routes at `1280px` & `390px` with zero horizontal overflow, friendly 404, carousel, guided tour, `Ctrl+K` search, Settings (dark theme, `hi` language, reset), Help (Glossary, local support ticket), Notifications, full Practice Mode (CRUD, inline review, Undo/Redo, card view, drawer, Recycle bin/restore, chart/table toggle, import dry-run), and Evidence chart/table toggle.
+
+## Hosted deployment and integration
+
+Verified release `1ae7056` on [Vercel](https://quiet-hours-self.vercel.app/tool) and [Render](https://quiet-hours-api.onrender.com/api/v1/docs). Render reported live and [Vercel reported success](https://vercel.com/chauhanaman41s-projects/quiet-hours/2WNCrQ8G4V4MuHioqYDcVmRVL2Yg). The server-side Clerk secret matched the UI configuration. Render confirmed AMP connectivity and Meko specialist configuration.
+
+| Hosted check | Observed result |
+| --- | --- |
+| Origin enforcement | Fixed the preview-only configuration on the proxy and Render. Anonymous workspace reads returned 401 and foreign POST requests returned 403. |
+| Public assets | Fixed missing serverless downloads by generating files and the guide at build time. Contacts, brand and report returned 200 with matching text after newline normalization. Verified the workspace guide content. |
+| Signed-in Chrome | All 13 tabs across five tools passed at 1280 and 390 pixels. Old session preferences were ignored. Reloads after policy save and eight-account import opened the expected views. |
+| Membership | A second identity accepted a restricted invitation. A privacy deep link stayed in Campaigns. Switching to the personal workspace restored all five tools. |
+| Campaign workflow | A separate synthetic owner completed 15 mutations through Vercel, Render, Clerk, AMP and Meko. Support holds, ownership protection, opt-out and deletion ran before planning. Both drafts contained 83 of 88 original accounts. Cycle 1 approval, export, results and promotion succeeded. Cycle 2 recorded a lesson reference and used the approved variant for all 81 activation accounts. |
+
+From ui, run `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted` and repeat with `--cycles` for the campaign check. Tests use Clerk development credentials and consume live quota. Temporary Clerk test users were removed. Synthetic AMP records and Meko artifacts persist. No outreach occurred. Deliberately separated outcomes test retrieval, not conversion lift. Production Clerk identity configuration and real-customer delivery were outside this release.
+
 ## Clerk onboarding and workspace access
 
 **The signed-in workspace opens directly.** The old form and browser-wide role, name and workspace preferences have been retired. Owners see campaign, policy, support, account protection and privacy tools in one workspace. Membership controls shared tools. An unavailable or revoked workspace shows a recovery action. A missing Meko key warns the user without hiding account controls.

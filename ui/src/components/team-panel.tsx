@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Check, Copy, Link2, MailPlus, RefreshCw, Shield, Trash2, Users } from "lucide-react";
 import { roles as allRoles } from "@/lib/roles";
+import { suggestEmailTypo, formatDate } from "@/lib/format";
+import { usePrefs } from "./prefs-provider";
 
 type Member = {
   user_id: string;
@@ -28,7 +30,16 @@ type TeamData = {
   invites: Invite[];
 };
 
+const ROLE_PRESETS: { id: string; label: string; desc: string; roles: string[] }[] = [
+  { id: "starter", label: "Campaigns (recommended starter)", desc: "Plan & review campaigns only — cannot change policies or delete accounts.", roles: ["lifecycle"] },
+  { id: "ops", label: "Policy & imports", desc: "Manage contact limits, brand rules and CSV snapshots.", roles: ["operations"] },
+  { id: "support", label: "Support desk", desc: "Pause and resolve urgent P1/P2 ticket holds.", roles: ["support"] },
+  { id: "privacy", label: "Privacy reviewer", desc: "Record opt-outs, remove accounts and read the access log.", roles: ["privacy"] },
+  { id: "all", label: "All five tools", desc: "Full operational access (only owner can invite/remove members).", roles: allRoles.map((r) => r.id) },
+];
+
 export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
+  const { prefs, pushToast } = usePrefs();
   const [team, setTeam] = useState<TeamData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -37,8 +48,10 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
   const [busy, setBusy] = useState(false);
   const [newInviteUrl, setNewInviteUrl] = useState("");
   const [copied, setCopied] = useState(false);
+  const [confirmExternal, setConfirmExternal] = useState(false);
 
   const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+  const typoSuggestion = suggestEmailTypo(email);
 
   const loadTeam = useCallback(async () => {
     setLoading(true);
@@ -68,9 +81,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
     );
   }
 
-  async function sendInvite(e: React.FormEvent) {
-    e.preventDefault();
-    if (!email.trim() || !selectedRoles.length) return;
+  async function issueInvite(targetEmail: string, targetRoles: string[]) {
     setBusy(true);
     setError("");
     setNewInviteUrl("");
@@ -81,7 +92,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
           "Content-Type": "application/json",
           "Idempotency-Key": crypto.randomUUID(),
         },
-        body: JSON.stringify({ email: email.trim(), roles: selectedRoles }),
+        body: JSON.stringify({ email: targetEmail.trim(), roles: targetRoles }),
       });
       const d = await r.json();
       if (!r.ok) {
@@ -91,12 +102,20 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
       const link = `${window.location.origin}/invite/${d.invite_token}`;
       setNewInviteUrl(link);
       setEmail("");
+      setConfirmExternal(false);
+      pushToast({ title: "One-time invite link ready", body: `Expires in 72 hours. Intended for ${targetEmail.trim()}.`, severity: "success" });
       await loadTeam();
     } catch {
       setError("Failed to create invitation. Please retry.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!email.trim() || !selectedRoles.length) return;
+    void issueInvite(email, selectedRoles);
   }
 
   async function revokeInvite(inviteId: string) {
@@ -112,6 +131,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
         setError(typeof d.detail === "string" ? d.detail : "Could not revoke invitation.");
         return;
       }
+      pushToast({ title: "Invitation revoked", severity: "info" });
       await loadTeam();
     } finally {
       setBusy(false);
@@ -131,6 +151,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
         setError(typeof d.detail === "string" ? d.detail : "Could not remove member.");
         return;
       }
+      pushToast({ title: "Member removed", body: "They immediately lose access to this workspace.", severity: "info" });
       await loadTeam();
     } finally {
       setBusy(false);
@@ -169,19 +190,49 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
       )}
 
       {team?.is_owner && (
-        <form className="panel teamInviteForm" onSubmit={(e) => void sendInvite(e)}>
+        <form className="panel teamInviteForm" onSubmit={handleSubmit}>
           <h3><MailPlus size={16} /> Invite a teammate</h3>
-          <label htmlFor="invite-email">Teammate email</label>
-          <input
-            id="invite-email"
-            type="email"
-            required
-            placeholder="teammate@company.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
+          <label htmlFor="invite-email">Teammate email *
+            <input
+              id="invite-email"
+              type="email"
+              required
+              placeholder="teammate@company.com"
+              value={email}
+              onChange={(e) => { setEmail(e.target.value); setConfirmExternal(false); }}
+            />
+          </label>
+          {typoSuggestion && (
+            <div className="statusBanner" role="status">
+              <small>
+                Did you mean{" "}
+                <button type="button" className="rowLink" onClick={() => setEmail(typoSuggestion)}>
+                  {typoSuggestion}
+                </button>
+                ?
+              </small>
+            </div>
+          )}
+
           <div className="teamRolePicker">
-            <span>Roles to grant</span>
+            <span>Simple role presets</span>
+            <div className="chipRow">
+              {ROLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="chipBtn"
+                  title={preset.desc}
+                  onClick={() => setSelectedRoles(preset.roles)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="teamRolePicker">
+            <span>Roles to grant (who can see what)</span>
             <div className="chipRow">
               {allRoles.map((r) => {
                 const active = selectedRoles.includes(r.id);
@@ -191,6 +242,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
                     key={r.id}
                     className={"chipBtn" + (active ? " selected" : "")}
                     aria-pressed={active}
+                    title={r.summary}
                     onClick={() => toggleRole(r.id)}
                   >
                     {active && <Check size={13} />} {r.title}
@@ -199,6 +251,13 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
               })}
             </div>
           </div>
+
+          {email.includes("@") && (
+            <div className="statusBanner" role="note">
+              <small>Sharing note: <b>{email}</b> will receive <b>{selectedRoles.join(", ")}</b> permissions inside this workspace once they sign in with that verified email.</small>
+            </div>
+          )}
+
           <button type="submit" className="pill" disabled={busy || !email.trim()}>
             <Link2 size={15} /> {busy ? "Creating link…" : "Create one-time invite link"}
           </button>
@@ -218,7 +277,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
       )}
 
       <div className="panel">
-        <h3><Users size={16} /> Workspace members</h3>
+        <h3><Users size={16} /> Workspace members ({team?.members.length || 0})</h3>
         <div className="teamList">
           {(team?.members || []).map((m) => (
             <div className="teamRow" key={m.user_id}>
@@ -235,6 +294,7 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
                     type="button"
                     className="iconBtn danger"
                     aria-label="Remove member"
+                    title="Quickly remove departed user"
                     disabled={busy}
                     onClick={() => void removeMember(m.user_id)}
                   >
@@ -249,24 +309,24 @@ export function TeamPanel({ workspaceId }: { workspaceId?: string | null }) {
 
       {team?.is_owner && team.invites.length > 0 && (
         <div className="panel">
-          <h3>Invitations</h3>
+          <h3>Invitations ({team.invites.length})</h3>
           <div className="teamList">
             {team.invites.map((inv) => (
               <div className="teamRow" key={inv.invite_id}>
                 <div>
                   <b>{inv.email}</b>
-                  <small>{inv.roles.join(", ")}</small>
+                  <small>{inv.roles.join(", ")} · {inv.expires_at ? `Expires ${formatDate(inv.expires_at, prefs.dateFormat, prefs.timeZone)}` : "No expiry"}</small>
                 </div>
                 <div className="teamMeta">
                   <span className={"teamBadge " + inv.status}>{inv.status}</span>
                   {inv.status === "pending" && (
-                    <button
-                      type="button"
-                      className="chipBtn"
-                      disabled={busy}
-                      onClick={() => void revokeInvite(inv.invite_id)}
-                    >
+                    <button type="button" className="chipBtn" disabled={busy} onClick={() => void revokeInvite(inv.invite_id)}>
                       Revoke
+                    </button>
+                  )}
+                  {(inv.status === "expired" || inv.status === "revoked") && (
+                    <button type="button" className="chipBtn" disabled={busy} onClick={() => void issueInvite(inv.email, inv.roles)}>
+                      Resend new link
                     </button>
                   )}
                 </div>

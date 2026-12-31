@@ -1,8 +1,15 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import { shadcn } from "@clerk/ui/themes";
 import { SiteNav } from "@/components/site-nav";
+import { PrefsProvider } from "@/components/prefs-provider";
+import { CommandPalette } from "@/components/command-palette";
+import { HelpDrawer } from "@/components/help-drawer";
+import { SettingsDrawer } from "@/components/settings-drawer";
+import { NotificationsDrawer } from "@/components/notifications-drawer";
+import { ToastCenter } from "@/components/toast-center";
+import { OnboardingTour } from "@/components/onboarding-tour";
 import "./globals.css";
 import "./product.css";
 
@@ -12,20 +19,38 @@ const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono" });
 export const metadata: Metadata = {
   title: "Quiet Hours · Customer contact planning",
   description:
-    "Plan customer outreach around consent, support conversations and team priorities.",
+    "Plan respectful customer outreach around consent, open support tickets and team priorities.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  // Never disable pinch zoom for accessibility.
+  userScalable: true,
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   const clerkEnabled = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
-  const content = (
-    <>
+  const shell = (
+    <PrefsProvider>
+      <a href="#main-content" className="qh-skip-link">
+        Skip to main content
+      </a>
       <SiteNav />
-      <main>{children}</main>
-    </>
+      <main id="main-content" tabIndex={-1}>
+        {children}
+      </main>
+      <CommandPalette />
+      <HelpDrawer />
+      <SettingsDrawer />
+      <NotificationsDrawer />
+      <OnboardingTour />
+      <ToastCenter />
+    </PrefsProvider>
   );
 
   return (
-    <html lang="en" className={`${inter.variable} ${mono.variable}`}>
+    <html lang="en" className={`${inter.variable} ${mono.variable}`} suppressHydrationWarning>
       <body className="min-h-screen font-sans">
         {clerkEnabled ? (
           <ClerkProvider
@@ -39,10 +64,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               },
             }}
           >
-            {content}
+            {shell}
           </ClerkProvider>
         ) : (
-          content
+          shell
         )}
       </body>
     </html>

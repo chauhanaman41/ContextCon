@@ -41,10 +41,61 @@ async function user(firstName) {
   });
   return {page, emailAddress};
 }
+async function campaign(page) {
+  await page.goto("/tool",{waitUntil:"domcontentloaded"});
+  await visible(page.locator(".stats"));
+  let revision=0;
+  async function command(role,action,extra={}) {
+    const job=["plan","results","accept"].includes(action);
+    const payload={role,action,revision,...extra};
+    const response=await page.request.post("/api/proxy/workspace"+(job?"/jobs":""),{
+      headers:{Origin:baseURL,"Idempotency-Key":randomUUID()},data:payload,timeout:60000
+    });
+    assert.equal(response.status(),job?202:200,action+" "+response.status());
+    let data=await response.json();
+    if(job){
+      const deadline=Date.now()+900000;
+      while(["queued","running"].includes(data.status)){
+        assert(Date.now()<deadline,"job timeout");
+        await new Promise(resolve=>setTimeout(resolve,5000));
+        const poll=await page.request.get("/api/proxy/workspace/jobs/"+data.job_id);
+        assert.equal(poll.status(),200,"poll "+poll.status());
+        data=await poll.json();
+      }
+      assert.equal(data.status,"completed",data.error);
+      data=data.result;
+    }
+    assert.equal(data.revision,++revision);
+    console.log(role,action,revision);
+    return data;
+  }
+  const csv=(await (await page.request.get("/sample/contacts")).text()).trim()+"\n"+
+    Array.from({length:80},(_,i)=>"QA"+i+",activation,email,0,yes,none,direct").join("\n");
+  await command("operations","policy",{policy:{cap:2,channels:["email","in_app_badge"],passage:"Never invent discounts or SLA numbers."}});
+  await command("operations","import",{csv});
+  for(const [role,action,account] of [["support","hold","AC101"],["support","resolve","AC101"],["sales","protect","AC102"],["sales","release","AC102"],["privacy","optout","AC107"],["privacy","delete","AC108"]])
+    await command(role,action,{account});
+  const first=await command("lifecycle","plan");
+  assert.equal(Object.keys(first.plan).length,83);
+  await command("lifecycle","approve");
+  const {plan}=await command("lifecycle","export");
+  const results="account,converted\n"+Object.entries(plan).map(([k,p])=>k+","+(p.variant===0?"yes":"no")).join("\n");
+  await command("lifecycle","results",{csv:results});
+  await command("lifecycle","accept",{stage:"activation"});
+  await command("operations","import",{csv:csv.split("\n").filter(l=>!l.startsWith("AC108,")).join("\n")});
+  const second=await command("lifecycle","plan");
+  assert.equal(Object.keys(second.plan).length,83);
+  assert.equal(Object.values(second.plan).filter(p=>p.stage==="activation"&&p.variant===0).length,81);
+  assert(second.trace.some(t=>t.lesson));
+  console.log("Both cycles and lesson retrieval passed");
+}
+
 try {
   await clerkSetup({publishableKey,secretKey});
   const {page} = await user("Owner");
   console.log("Signed in");
+  if(process.argv.includes("--cycles")) await campaign(page);
+  else {
   await page.goto("/tool",{waitUntil:"domcontentloaded"});
   await visible(page.locator(".stats"));
   await expect(page.locator(".deskInner h1")).toHaveText("Contact policy");
@@ -112,6 +163,7 @@ try {
   await expect(member.locator(".deskInner h1")).toHaveText("Contact policy");
   assert.deepEqual(errors,[]);
   console.log("Invite-first signup, restricted view, forbidden deep link and workspace switch passed");
+  }
 } catch(e) {
   console.error(e.name, e.errors?.map(err=>[err.code,err.meta?.paramName]) ?? String(e.message).split("\n")[0].slice(0,120));
   process.exitCode=1;
