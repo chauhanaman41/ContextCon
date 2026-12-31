@@ -20,6 +20,39 @@ const visible = async locator => {
     throw error;
   }
 };
+async function remoteChecks(page, member=false) {
+  if (!process.argv.includes("--mcp")) return;
+  assert(process.argv.includes("--hosted"));
+  const url = "https://quiet-hours-api.onrender.com/mcp";
+  const workspace = await page.locator(".workspacePicker").evaluateAll(items=>items[0]?.value);
+  async function rpc(method,params) {
+    const token=await page.evaluate(()=>window.Clerk.session.getToken());
+    const headers={"Content-Type":"application/json",Accept:"application/json, text/event-stream",Authorization:"Bearer "+token};
+    if(workspace) headers["X-Quiet-Workspace"]=workspace;
+    const response=await fetch(url,{method:"POST",headers,body:JSON.stringify({jsonrpc:"2.0",id:1,method,params})});
+    assert.equal(response.status,200);
+    const {result}=await response.json();
+    assert(result,method);
+    return result;
+  }
+  const call=(name,args={})=>rpc("tools/call",{name,arguments:args});
+  if(member) {
+    const denied=await call("audience",{role:"privacy"});
+    assert(denied.isError && denied.content[0].text.includes("403"));
+    console.log("MCP member scope denial passed");
+    return;
+  }
+  assert.equal((await fetch(url,{method:"POST"})).status,401);
+  await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"quiet-check",version:"1"}});
+  assert.equal((await rpc("tools/list",{})).tools.length,7);
+  assert(!(await call("workspace_status")).isError);
+  const context=await call("customer_context",{role:"support",account:"AC103"});
+  assert(!context.isError,context.content[0].text.slice(0,120));
+  const {profile}=JSON.parse(context.content[0].text);
+  assert.equal(profile.account,"AC103");
+  assert(!("owner" in profile || "consent" in profile));
+  console.log("Public MCP session, discovery and support projection passed");
+}
 async function user(firstName) {
   const emailAddress = "qh" + randomUUID().slice(0,8) + "+clerk_test@example.com";
   const account = await client.users.createUser({emailAddress:[emailAddress], firstName, lastName:"Test", skipPasswordRequirement:true});
@@ -135,6 +168,17 @@ try {
   await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");
   await expect(page.locator(".stats b").first()).toHaveText("8");
   console.log("Saved policy, import and campaign resume passed");
+  await remoteChecks(page);
+  if (process.argv.includes("--quiet")) {
+    await page.getByRole("button",{name:"Open Quiet AI"}).click();
+    await page.getByLabel("Account context").selectOption("AC103");
+    await page.getByText("Explain this account",{exact:true}).click();
+    await expect(page.locator(".qaBox article p").last()).toContainText("Support hold",{timeout:240000});
+    await page.getByLabel("Toggle full page").click();
+    await expect(page.locator(".qaWide")).toBeVisible();
+    await page.getByLabel("Close Quiet AI").click();
+    console.log("Quiet AI account grounding passed");
+  }
   await page.getByText("Team & invites",{exact:true}).first().click();
   await visible(page.locator("#invite-email"));
   console.log("Inviting");
@@ -154,6 +198,7 @@ try {
   await expect(member.locator(".deskInner h1")).toHaveText("Campaign plan");
   await expect(member.locator(".railRoleBtn, .teamPanel")).toHaveCount(0);
   await expect(member.getByText("Open policy & imports")).toHaveCount(0);
+  await remoteChecks(member,true);
   await member.goto("/tool?role=privacy");
   await visible(member.locator(".stats"));
   await expect(member.locator(".deskInner h1")).toHaveText("Campaign plan");

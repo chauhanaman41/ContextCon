@@ -1,0 +1,44 @@
+# Quiet AI and Quiet Hours MCP
+
+## Inside the workspace
+
+Open **Quiet AI** in a signed-in workspace. Use the expand control for a full-page conversation. Choose an account for a profile or history. Try “Why is this account excluded?”, “Summarize this audience”, “What worked?” or “Draft a campaign”. Current role and membership govern the answer. A support user can propose a hold, a sales user can protect an account and a privacy user can propose an opt-out. Confirm in the normal workspace dialog. Review the actual account and action before accepting any suggestion.
+
+The assistant is a constrained tool selector. A stateless model sees an allowlisted intent vocabulary, current tool, aggregate size, workflow status and four preceding intents through a versioned Meko artifact. It never gets a database connection. Answers come from server-side projections of current AMP state. The assistant cannot send messages, approve campaigns or promote its own lessons. It does not answer arbitrary open-domain questions. User-entered prose is transient. AMP stores up to 40 topic summaries per workspace, user and tool, with sealed account references, revision and Meko trace ID. Same-revision answers are reconstructed from current permissions. Deleted accounts are excluded. An in-flight answer becomes stale if the workspace changes.
+
+## Shared context
+
+AMP holds pseudonymous profiles, changed import snapshots, holds, ownership changes, opt-outs and observed results with the actual message and channel. History begins with writes made after this upgrade. Historical CRM facts absent from imports cannot be recovered. Reading an account projects only fields granted to the current role. A single logical context combines those facts with policy and the indexed brand excerpt. Brand and restricted support material stay in separate Meko datapacks. Do not copy raw customer identifiers into shared knowledge, prompts or policy text.
+
+Research, segmentation and channel selection share a brief with aggregate previous outcomes and approved positive and negative copy preferences. The copy agent generates two bounded variants per stage. The planner avoids repeating a previously unsuccessful identical message when an alternative is available. An approved lesson binds the tested wording, stage and winner to its Meko artifact. The next plan verifies retrieval before reuse. Channel preference and contact guards remain authoritative. The tests measure reuse, not causality. A copy screen can miss unsupported prose. Human review remains necessary.
+
+## External clients
+
+Start the official Python SDK stdio server from the repository root with `uv run python -m src.quiet_mcp`. Set the MCP host working directory to the checkout. Use a protected token provider, never a prompt or a checked-in configuration file.
+
+| Environment | Meaning |
+| --- | --- |
+| QUIET_API_URL | FastAPI root including /api/v1. Defaults to http://127.0.0.1:8000/api/v1. Use HTTPS elsewhere. |
+| QUIET_SESSION_FILE | Private file managed by a trusted sign-in helper containing only the current Clerk session JWT. Reread on every request. |
+| QUIET_BEARER_TOKEN | Alternative short-lived session JWT. Provision fresh credentials on expiry. Never distribute a global operator token to teammates. |
+| QUIET_WORKSPACE_ID | Optional explicit workspace membership. Set this for shared workspaces. |
+
+Discover workspace_status, customer_context, audience, campaign_review, ask_quiet, start_campaign_job and job_status. Use the current revision and a unique request_id of at least eight characters. Keep it stable for a retry of the same command. Poll a job by ID. Check the workspace after timeouts. Do not blindly repeat submissions. A host with an expired Clerk token must refresh it. Choose local stdio or the hosted transport below.
+
+The application enforces access on every request. Meko keys stay in the API process. A client with owner credentials still has the authority of that owner. Set up a separate limited membership for external automation. Approvals, exports, policy changes, member administration and erasure are deliberately outside the MCP tool set.
+
+## Hosted MCP
+
+Connect a Streamable HTTP client to `https://quiet-hours-api.onrender.com/mcp`. Supply `Authorization: Bearer <current Clerk session JWT>` on every request. Use a client with a session refresh callback, renewing the token on expiry. Static API keys, operator tokens and interactive OAuth discovery are unsupported. Never paste credentials into a prompt. Set `X-Quiet-Workspace` to the active workspace ID for shared workspaces. Membership and role checks apply to each tool call. The transport is stateless. For local use, set PORT to the running API port (default 8000).
+
+From ui run `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --quiet --mcp` with development Clerk credentials to verify hosted access and member denial.
+
+## Verification
+
+Use a dedicated Meko deployment with real credentials, AMP and the pinned manifest. These checks consume quota. Keep synthetic results separate from real campaigns.
+
+1. Run `uv run python -m pytest` and `npm.cmd --prefix ui run build`.
+2. Run `uv run python -m scripts.check_roles --confirm-live`. Start FastAPI against the printed namespace using `create_app(workspace_test_id=...)` on loopback port 8000.
+3. After the workspace is stable, run `uv run python -m scripts.check_quiet --confirm-live`. The test intentionally submits a stale job. Use only the isolated fixture.
+4. Start the UI on localhost and run `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --quiet` from ui with Clerk development credentials. Temporary identities are removed. AMP test records remain.
+5. Run `uv run python -m scripts.benchmark_memory --confirm-live` for the public dataset diagnostic. Only aggregate results are published to Meko.

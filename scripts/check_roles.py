@@ -93,6 +93,12 @@ def main(resume=None):
     assert not {"AC103","AC105","AC106","AC107","AC108"}.intersection(second["plan"])
     assert any(t.get("lesson") for t in second["trace"])
     assert all(p["variant"]==0 for p in second["plan"].values() if p["stage"]=="activation")
+    assert second["brief"]["returning"]==83
+    assert second["brief"]["approved_preferences"]["activation"]=={"use":0,"avoid":1}
+    winners={event["message"] for events in second["history"].values() for event in events
+             if event["kind"]=="results" and event["stage"]=="activation" and event["variant"]==0}
+    assert len(winners)==1
+    assert {v["message"] for v in second["plan"].values() if v["stage"]=="activation"}==winners
     assert clients["privacy"].get(url,params={"role":"privacy"}).json()["audit"]
     print("All roles and both cycles passed")
 

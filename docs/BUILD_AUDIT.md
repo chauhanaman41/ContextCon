@@ -1,5 +1,42 @@
 # Quiet Hours implementation and live integration audit
 
+## Quiet AI and application MCP verification
+
+The [new workspace assistant and MCP server](QUIET_AI.md) ran locally against live Meko Cloud, AMP, model inference and Clerk development accounts. This section records the pre-release checks.
+
+| Objective | Evidence and boundary |
+| --- | --- |
+| Unify context | A role-scoped read combines profile, activity changes, contact policy, results and applicable lessons. The brand source is verified against the separate brand datapack. AMP keeps pseudonymous history in the workspace. This is a logical join, not a single unrestricted physical datapack. No backfill of unavailable CRM interactions was attempted. |
+| Coordinate agents | The shared brief included 83 returning eligible customers and the approved activation preference. Research, segmentation and channel selection fed copy generation. Analytics evaluated results. Stage labels come from imports and preferred channels remain authoritative. Personalization uses stage, audience context and prior variant history, with a first-name merge field. |
+| Learn from results | Both campaigns planned 83 accounts from 88 synthetic imports. Five references were excluded or deleted. The approved activation artifact supplied the exact winning wording to 81 of 81 activation accounts in Cycle 2. The next brief explicitly preferred variant 0 and discouraged variant 1. Deliberately separated outcomes prove retrieval, not effectiveness. Other dimensions such as send time do not have independent promotion policies. |
+| Govern access | All 5 permitted reads and 80 expected denials passed. All 15 primary mutations passed immediate replay and stale retry checks. MCP projected only permitted timeline fields in five views. Quiet AI checked membership and revision again after inference. Write suggestions require UI confirmation. |
+
+### Verification details
+
+- **Campaigns.** Final [role test](../scripts/check_roles.py) workspace `58bf9cb9303a47628b4783f641ae4cf7` reached revision 15. The second draft remains unapproved. A separate AMP read compared exact wording and verified zero pending CRM and Quiet AI journal entries at that checkpoint. The initial timeline import had a duplicate argument error, corrected before the successful rerun.
+- **Assistant.** Chrome exercised policy creation, eight-account import, reload, five tools, desktop and mobile navigation, expansion of Quiet AI, explanation of the AC103 support hold, invite acceptance, restricted access and workspace switching. Temporary Clerk users were removed. One token-refresh request reported a closed browser during teardown after all assertions passed.
+- **MCP.** The official Python SDK client discovered and called all seven stdio tools. The test covered a stale plan job, polling, account history, campaign review, pagination, replay and reading back a saved assistant turn. A concurrent revision change produced 409 during the first run. The stable-revision retry passed. External clients require an authorized session. The MCP host does not receive owner credentials.
+- **Build.** 117 local pytest cases passed. One Starlette TestClient deprecation warning remains. Python compilation and the Next.js production build passed. Test commands and security boundaries are in the assistant guide.
+
+- **Async result access.** [The live job regression](../scripts/check_quiet_job.py) started a fresh one-account campaign in an isolated workspace. The support identity received 403, the authorized lifecycle read returned the completed draft, and after privacy deleted the synthetic account a repeat job read returned 409. New completed jobs store only a revision pointer.
+
+### Public data comparison
+
+[Moro, Rita and Cortez, UCI Bank Marketing (2014)](https://doi.org/10.24432/C5K306), CC BY 4.0. The [reproduction script](../scripts/benchmark_memory.py) uses bank-full.csv in source order. It replaces identity with synthetic references and uses sentinel role fields for a pure projection check. All 45,211 outcome values matched. Across 226,055 role projections no unexpected fields were observed. This tests the projection function, not live authorization or adversarial resilience.
+
+The separate prediction diagnostic fits grouped conversion rates with 25 observations of shrinkage toward the training base rate. The first 36,168 rows train the models and the last 9,043 are held out. Lower Brier error is better.
+
+| Inputs | Validation Brier | Held-out Brier |
+| --- | ---: | ---: |
+| Training base rate | 0.125952 | 0.277859 |
+| Contact channel | 0.124576 | 0.270574 |
+| Channel and prior outcome | 0.124553 | 0.241165 |
+| Channel, prior outcome and capped prior contact count | 0.124307 | 0.251067 |
+
+The last model ranked first in the 7,234-row validation slice within training. Its held-out error was 9.64% lower than the base-rate predictor. The simpler prior-outcome model did better on the holdout. Validation was added after the initial exploratory comparison, so independent confirmation requires fresh data. These predictors are diagnostic baselines, not the deployed planner or a public agent leaderboard. No causal conversion lift is claimed.
+
+The aggregate Meko artifact has SHA-256 `f919182b15d61170296df7ab797cbaa654da7719a778c63b7bcc5946ca5536bd`. Public records were processed in memory and excluded from Meko artifacts. Real outreach remains disabled.
+
 ## Frontend redesign & UX coverage audit
 
 Redesigned the complete Quiet Hours frontend across all existing and new routes while preserving the warm-paper/deep-pine/Georgia-serif identity, Clerk direct workspace entry, server-enforced role isolation, pseudonymous Account ID boundary, and honest `[Simulated]` labelling.

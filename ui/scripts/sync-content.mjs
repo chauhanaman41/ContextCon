@@ -6,6 +6,7 @@ const uiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(uiRoot, "..");
 
 const pairs = [
+  ["docs/QUIET_AI.md", "src/content/docs/QUIET_AI.md"],
   ["README.md", "src/content/docs/README.md"],
   ["AGENTS.md", "src/content/docs/AGENTS.md"],
   ["docs/WORKSPACE.md", "src/content/docs/WORKSPACE.md"],

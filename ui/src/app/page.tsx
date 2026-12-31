@@ -18,7 +18,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { Valley } from "@/components/valley";
+
 import { Wordmark } from "@/components/site-nav";
 import { usePrefs } from "@/components/prefs-provider";
 import { useDict } from "@/lib/i18n";
@@ -46,7 +46,7 @@ export default function Home() {
   return (
     <div className="product">
       <section className="hero">
-        {!prefs.lowData && <Valley />}
+
         <div className="wash" />
         <div className="wrap heroInner">
           <div className="pitch">
@@ -75,6 +75,8 @@ export default function Home() {
             </div>
           </div>
 
+          <div className="exampleStage">
+            {!prefs.lowData && <button data-example={i} className="postmaster" aria-label="Show another contact decision" onClick={() => set((i+1)%3)} />}
           <div className="preview">
             <div className="person">
               <div className="avatar" aria-hidden="true">{item.initials}</div>
@@ -114,6 +116,7 @@ export default function Home() {
               </div>
             </div>
           </div>
+        </div>
         </div>
       </section>
 

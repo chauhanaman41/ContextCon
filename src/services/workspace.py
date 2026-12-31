@@ -86,6 +86,20 @@ def _friendly_workspace_error(exc: Exception) -> str:
     return f"Workspace dependency unavailable ({type(exc).__name__}). Run scripts/setup_workspace.py --confirm-live to inspect."
 
 
+def validate_copy(answer,policy):
+    messages = answer.get("messages")
+    require(isinstance(messages,list) and len(messages)==2 and all(isinstance(t,str) for t in messages),
+            "Provide two messages.")
+    require(messages[0].casefold()!=messages[1].casefold(),"Use distinct variants.")
+    for text in messages:
+        rest=text.replace("{{first_name}}","")
+        require(text.count("{{first_name}}")==1 and 15<=len(text)<=180 and
+                re.fullmatch(r"[a-zA-Z ,.!?'-]+",rest) and usable(text,policy)
+                and not re.search(r"discount|guarantee|free|https|www|offer|sale|urgent|password",text,re.I),
+                "Use simple copy without offers, links, claims or other fields.")
+    return {"choice":answer["choice"],"messages":messages}
+
+
 class Team:
     def __init__(self, cfg, db, operation):
         self.service = Campaign(cfg,db)
@@ -114,12 +128,14 @@ class Team:
             redacted_summary=json.dumps(details),metadata={"kind":"planning"})
         self.traces.append({"agent":agent,**details})
 
-    async def choose(self,agent,context,options):
-        prompt,digest = load_prompt_version(agent)
-        payload,ref = await self.exchange(agent,agent,{"prompt":prompt,"context":context,"options":options})
+    async def choose(self,agent,context,options,*,writer=False):
+        prompt,digest = load_prompt_version("compose" if writer else agent)
+        payload,ref = await self.exchange("analytics" if agent=="quiet" else agent,agent,{"prompt":prompt,"context":context,"options":options})
         def validate(answer):
             if not isinstance(answer,dict) or answer.get("choice") not in options:
                 raise ValueError("Choose exactly one supplied option")
+            if writer:
+                return validate_copy(answer,context["policy"])
             return answer["choice"]
         async def invoke():
             return await self.service.model.generate_validated_json(system_prompt=payload["prompt"],
@@ -129,6 +145,10 @@ class Team:
         await self.owner.track_token_usage(conversation_id=self.conv,model_id=result.model_id,
             input_tokens=result.input_tokens,output_tokens=result.output_tokens,
             metadata={"agent_id":agent+"-"+ref.local_sha256[:12]})
+        if writer and result.valid:
+            await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed["choice"],
+                                     "copy_hash":sha256_canonical(result.parsed["messages"])})
+            return result.parsed
         await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed or "abstain"})
         require(result.valid and result.parsed in options,"Agent abstained. Review the brief before retrying.")
         return result.parsed
@@ -151,11 +171,18 @@ class Team:
         excerpt = passage if passage in match else norm_target
         segments = dict(Counter(c["stage"] for c in rows.values()))
         brief = {"brand":excerpt,"segments":segments}
+        brief["prior_outcomes"] = dict(Counter(
+            event["converted"] for k in rows for event in state.get("history",{}).get(k,[])
+            if event["kind"]=="results"))
+        brief["approved_preferences"] = {stage:{"use":lesson["winner"],"avoid":1-lesson["winner"]}
+            for stage,lesson in state["lessons"].items() if stage in segments}
+        brief["returning"] = sum(any(e["kind"]=="results" for e in state.get("history",{}).get(k,[])) for k in rows)
         brief["objective"] = await self.choose("research",brief,["adoption","retention","expansion","service recovery"])
         brief["priority"] = await self.choose("segmentation",brief,sorted(segments))
         reach = dict(Counter(c["preferred"] for c in rows.values()))
         brief["channel"] = await self.choose("channel",{**brief,"reach":reach},sorted(reach))
         plan = {}
+        state["creative"] = {}
         for stage in sorted(segments):
             choices = {str(i):t for i,t in enumerate(COPY[stage]) if usable(t,policy)}
             require(choices,"All copy blocked for "+stage)
@@ -168,16 +195,26 @@ class Team:
                 require(hits,"Approved lesson is missing from shared memory.")
                 material = json.loads(await reader.artifact_get_authorized(datapack="ops",
                     remote_key=learned["key"],expected_local_sha256=digest,authorized_trace_hashes={digest}))
-                require(material["stage"]==stage and material["copy"]==COPY[stage],"Lesson scope changed.")
+                require(material["stage"]==stage and material["winner"]==learned["winner"],"Lesson scope changed.")
+                choices={str(i):t for i,t in enumerate(material["copy"]) if usable(t,policy)}
                 variant = material["winner"]
                 require(str(variant) in choices,"Withdraw the conflicting lesson before planning.")
                 await self.record("copy",{"stage":stage,"lesson":digest,"choice":variant})
             else:
-                variant = int(await self.choose("copy",{**brief,"stage":stage,"templates":choices},sorted(choices)))
+                draft = await self.choose("copy",{**brief,"stage":stage,"examples":choices,
+                    "policy":policy,"audience_channels":dict(Counter(r["preferred"] for r in rows.values() if r["stage"]==stage))},
+                    sorted(choices),writer=True)
+                choices = {str(i):text for i,text in enumerate(draft["messages"])}
+                variant = int(draft["choice"])
+            state["creative"][stage] = [choices.get(str(i),"") for i in range(2)]
             ids = sorted((k for k,c in rows.items() if c["stage"]==stage),
                          key=lambda k:sha256_canonical([self.scope,k]))
             for i,k in enumerate(ids):
                 v = variant if learned or len(choices)==1 else (variant+i)%2
+                prior = next((e for e in reversed(state.get("history",{}).get(k,[]))
+                              if e["kind"]=="results" and e["stage"]==stage),None)
+                if prior and prior["converted"]=="no" and not learned and len(choices)==2 and prior["message"]==choices[str(v)]:
+                    v=1-v
                 plan[k] = {"stage":stage,"channel":rows[k]["preferred"],"variant":v,"message":choices[str(v)]}
         state.update(plan=plan,brief=brief,status="draft",evidence={},trace=self.traces,conversation=self.conv)
 
@@ -185,7 +222,7 @@ class Team:
         item = state["evidence"].get(stage)
         require(item and item["status"]=="pending","No reviewable evidence.")
         await self.start()
-        data,receipt = await self.exchange("analytics","lesson",{"stage":stage,"copy":COPY[stage],
+        data,receipt = await self.exchange("analytics","lesson",{"stage":stage,"copy":state.get("creative",{}).get(stage,COPY[stage]),
             "winner":item["winner"],"evidence":item["arms"],"source":state["conversation"]})
         digest = receipt.local_sha256
         await self.owner.memory_add_and_promote(index_entry=f"[TYPE:lesson_index] [ID:{stage}] [STATUS:active] [ARTIFACT:{digest}] :: Approved copy variant {data['winner']}",
@@ -203,6 +240,9 @@ def invalidate(state):
 def apply(state,cmd,team,seal):
     action,key = cmd.action,cmd.account
     contacts = state["contacts"]
+    history = state.setdefault("history",{})
+    def remember(account, /, **details):
+        history.setdefault(account,[]).append({"at":datetime.now(timezone.utc).isoformat(),"kind":action,**details})
     if action in ("plan","approve","export"):
         require(state.get("snapshot") and datetime.fromisoformat(state["snapshot"]) >
                 datetime.now(timezone.utc)-timedelta(hours=24),"Refresh the CRM snapshot before planning or exporting.")
@@ -218,6 +258,9 @@ def apply(state,cmd,team,seal):
                 c["ticket"]=old["ticket"]
             if old.get("owner","direct")!="direct":
                 c["owner"]=old["owner"]
+        for account,record in incoming.items():
+            if record!=contacts.get(account):
+                remember(account,**record)
         contacts.update(incoming)
         state["snapshot"]=datetime.now(timezone.utc).isoformat()
         state["current"]=list(incoming)
@@ -237,6 +280,7 @@ def apply(state,cmd,team,seal):
     elif action in ("hold","resolve","protect","release","optout","delete"):
         require(key in contacts,"Unknown account.")
         if action=="delete":
+            history.pop(key,None)
             del contacts[key]
             state["current"]=[k for k in state.get("current",[]) if k!=key]
             state["deleted"].append(seal(key))
@@ -246,6 +290,7 @@ def apply(state,cmd,team,seal):
             field,value = {"hold":("ticket","P1"),"resolve":("ticket","resolved"),
                 "protect":("owner","sales"),"release":("owner","direct"),"optout":("consent","no")}[action]
             contacts[key][field]=value
+            remember(key,**{field:value})
         invalidate(state)
     elif action=="plan":
         require(state["policy"],"Marketing operations must set a policy first.")
@@ -270,6 +315,8 @@ def apply(state,cmd,team,seal):
             await team.record("analytics",{"input":ref.local_sha256,"source":"observed"})
             return data
         state.update(evidence=asyncio.run(measure()),status="measured",snapshot=None)
+        for account,outcome in results.items():
+            remember(account,**state["plan"][account],converted=outcome["converted"])
         state["trace"].extend(team.traces)
     elif action=="accept":
         asyncio.run(team.learn(state,cmd.stage))
@@ -294,6 +341,13 @@ def view(state,role):
             row["decision"] = ("Refresh snapshot" if c["account"] not in current or not fresh else guard(c,policy) if policy else "Policy required")
         rows.append(row)
     result = {"rows":rows}
+    allowed = set(FIELDS[role]) | ({"message","converted","variant","channel"} if role=="lifecycle" else set())
+    def project(event):
+        details = {k:v for k,v in event.items() if k in allowed}
+        if details:
+            return {"kind":event["kind"],"at":event["at"],**details}
+    result["history"] = {key:[item for e in events if (item:=project(e))] for key,events in state.get("history",{}).items()
+                         if key in state["contacts"]}
     if role in ("lifecycle","operations"):
         result["policy"]=policy
         result["snapshot"]=state.get("snapshot")
@@ -339,6 +393,8 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
         )
 
     def _execute_in_workspace(principal: Principal, role: Role, cmd=None, key=None, requested_ws: str | None = None):
+        if principal.is_operator and cfg.workspace_roles and (role not in cfg.workspace_roles or (cmd and cmd.action not in RIGHTS[role])):
+            raise HTTPException(403,"You do not have permission for that workspace action.")
         if not cfg.holdout_hmac_secret or not base_tenant:
             raise HTTPException(503,"Workspace configuration is incomplete.")
         def seal(value):
@@ -395,6 +451,9 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                                 raise HTTPException(409,"Planning is already in progress.")
                             c.commit()
                         apply(state,cmd,Team(cfg,db,"crm-"+sha256_canonical([tenant,rev,rh])[:32]),seal)
+                        if action=="delete" and not test_id:
+                            c.execute("""UPDATE qh_control.workspace_jobs SET result=NULL
+                                WHERE workspace_id=%s AND result ? 'rows'""",(member.workspace_id,))
                         updated = c.execute(
                             "UPDATE qh_control.crm_workspace SET state=%s,revision=revision+1 WHERE tenant=%s AND revision=%s",
                             (Jsonb(state),tenant,rev),
@@ -432,13 +491,18 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                 update_job(c, job_id, status="running", progress=f"Running {body.action} with specialist agents...")
             result = _execute_in_workspace(principal, body.role, body, key, requested_ws)
             with db.connection("app_rw") as c:
-                update_job(c, job_id, status="completed", progress="Completed", result=result)
+                # Persist a pointer only. A completed job must never retain a deleted profile.
+                update_job(c, job_id, status="completed", progress="Completed",
+                           result={"revision":result["revision"],"workspace_id":result["workspace_id"]})
         except HTTPException as exc:
             with db.connection("app_rw") as c:
                 update_job(c, job_id, status="failed", progress="Failed", error=str(exc.detail))
         except Exception as exc:
             with db.connection("app_rw") as c:
                 update_job(c, job_id, status="failed", progress="Failed", error=_friendly_workspace_error(exc))
+
+    from src.services.quiet import install_quiet
+    install_quiet(app,cfg,db,principal_dep,idem,_execute_in_workspace,Team)
 
     @app.get("/api/v1/workspace/me")
     def workspace_me(
@@ -628,6 +692,13 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                     raise HTTPException(404, "Job not found.")
                 if job["role_name"] not in member.roles:
                     raise PermissionDeniedError("This workspace tool is not assigned to you.")
+                if job["status"]=="completed":
+                    current = c.execute("SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s",
+                                        (member.tenant_key,)).fetchone()
+                    if not current or current["revision"]!=(job["result"] or {}).get("revision"):
+                        raise HTTPException(409,"This result was superseded. Refresh the workspace.")
+                    job["result"] = {**view(current["state"],job["role_name"]),
+                                     "revision":current["revision"],"workspace_id":member.workspace_id}
                 return job
         except HTTPException:
             raise

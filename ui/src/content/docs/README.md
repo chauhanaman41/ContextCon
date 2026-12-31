@@ -1,5 +1,7 @@
 # Quiet Hours
 
+[Quiet AI and the MCP server](docs/QUIET_AI.md) share workspace permissions, customer timelines and campaign tools.
+
 ContextCon Challenge 04 · Agentic Marketing
 
 [Quiet Hours workspace](docs/WORKSPACE.md) is a CRM planning tool for lifecycle, operations, support, sales and privacy teams. Sign in at `/tool` to open your workspace. Owners can use every tool and invite teammates with limited access. Import pseudonymous account data and export an approved plan for review. All in-app delivery remains synthetic.

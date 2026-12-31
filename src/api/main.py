@@ -37,6 +37,7 @@ _REQUIRED_CHECKS = tuple(f"SPK-{i:02d}" for i in range(1, 11))
 
 ALLOWED_DOCS: dict[str, Path] = {
     "workspace": REPO_ROOT / "docs" / "WORKSPACE.md",
+    "quiet_ai": REPO_ROOT / "docs" / "QUIET_AI.md",
     "readme": REPO_ROOT / "README.md",
     "agents": REPO_ROOT / "AGENTS.md",
     "meko": REPO_ROOT / "docs" / "MEKO.md",
@@ -107,16 +108,9 @@ def create_app(
     router = db_router or AmpDatabaseRouter(cfg)
     checks_state: dict[str, bool] = dict(verified_checks or {})
 
-    app = FastAPI(
-        title="Quiet Hours API",
-        version="1.0.0",
-        description="Governed multi-agent attention arbitration API (Meko Cloud required).",
-        openapi_url="/api/v1/openapi.json",
-        docs_url="/api/v1/docs",
-    )
-    app.state.settings = cfg
-    app.state.db_router = router
-    app.state.verified_checks = checks_state
+    from contextlib import asynccontextmanager
+    from starlette.routing import Route
+    from src.quiet_mcp import RemoteMCP
 
     allowed_origins = [o.strip() for o in cfg.allowed_origin.split(",") if o.strip()] or ["http://localhost:3000"]
     clerk_verifier = (
@@ -129,6 +123,26 @@ def create_app(
         if cfg.clerk_issuer
         else None
     )
+    remote = RemoteMCP(clerk_verifier, allowed_origins)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with remote.manager.run():
+            yield
+
+    app = FastAPI(
+        lifespan=lifespan,
+        title="Quiet Hours API",
+        version="1.0.0",
+        description="Governed multi-agent attention arbitration API (Meko Cloud required).",
+        openapi_url="/api/v1/openapi.json",
+        docs_url="/api/v1/docs",
+    )
+    app.state.settings = cfg
+    app.state.db_router = router
+    app.state.verified_checks = checks_state
+
+    app.router.routes.append(Route("/mcp", remote, methods=["GET", "POST", "DELETE"]))
     app.state.clerk_verifier = clerk_verifier
 
     app.add_middleware(
@@ -136,7 +150,7 @@ def create_app(
         allow_origins=allowed_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID", "X-Quiet-Workspace", "MCP-Protocol-Version", "Mcp-Session-Id"],
     )
 
     def _require_principal(

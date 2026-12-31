@@ -12,6 +12,7 @@ import { ToastCenter } from "@/components/toast-center";
 import { OnboardingTour } from "@/components/onboarding-tour";
 import "./globals.css";
 import "./product.css";
+import "./studio.css";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono" });
@@ -57,9 +58,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             appearance={{
               theme: shadcn,
               variables: {
-                colorPrimary: "#195849",
+                colorPrimary: "#5042a7",
                 colorBackground: "#ffffff",
-                colorForeground: "#122f29",
+                colorForeground: "#242342",
                 borderRadius: "0.75rem",
               },
             }}

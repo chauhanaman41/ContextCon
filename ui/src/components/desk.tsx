@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { Wordmark } from "./site-nav";
+import { QuietAI } from "./quiet-ai";
 import { TeamPanel } from "./team-panel";
 import { RichDataTable, type ColumnDef } from "./data-table";
 import { usePrefs } from "./prefs-provider";
@@ -636,6 +637,10 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
             <Link href="/" className="quietLink" style={{ display: "inline" }}>Home</Link> / {showTeam ? "Workspace" : role.tool} / <b>{title}</b>
           </span>
           <div className="chipRow" style={{ margin: 0 }}>
+            {data && !showTeam && <QuietAI role={id} query={wsOnlyQs} accounts={data.rows.map(r=>r.account)}
+              revision={data.revision} locked={busy||prefs.readOnly} review={(action,account)=>request(
+                "Confirm "+action+" "+account,action,{account},action==="plan"?"Create a reviewable draft using Meko? No messages will be sent.":undefined
+              )}/>}
             <span className={"qh-conn-pill " + (online ? "ok" : "warn")} role="status">
               <span className="qh-dot" /> {online ? "Connected" : "Offline"}
             </span>

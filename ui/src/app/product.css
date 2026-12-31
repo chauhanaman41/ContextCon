@@ -489,3 +489,24 @@ html[data-theme="dark"] .qh-sticky-col{background:#162925}
   .qh-bar-row{grid-template-columns:minmax(84px,120px) 1fr auto;gap:8px;font-size:12px}
   .product footer .wrap{flex-direction:column;align-items:flex-start}
 }
+
+.qaLaunch{display:flex;align-items:center;gap:6px;background:#194f41;color:white;padding:9px 14px;border-radius:24px;font-weight:600;white-space:nowrap}
+.qaBox{position:fixed;inset:0 0 0 auto;margin:0;width:min(470px,100vw);height:100dvh;max-height:none;max-width:none;border:0;background:#faf9f4;color:#163f34;padding:0;box-shadow:-8px 0 48px #132f271c}
+.qaBox[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.qaBox::backdrop{background:#122a2640}
+.qaBox.qaWide{width:100vw}
+.qaBox>header,.qaBox>section,.qaBox>footer{padding:20px 24px;width:min(100%,850px);margin:auto}
+.qaBox>header,.qaBox form{display:flex;align-items:center;gap:12px}
+.qaBox>header{border-bottom:1px solid #d4ddce}
+.qaBox>header strong,.qaBox input{flex:1;min-width:0}
+.qaBox>header svg{width:18px}
+.qaBox>section{overflow:auto;height:100%;overflow-wrap:anywhere}
+.qaBox h2{font:32px/1.13 Georgia,serif;margin:16px 0}
+.qaBox p{white-space:pre-wrap;line-height:1.65;margin:12px 0}
+.qaBox article{border-top:1px solid #d4ddce;padding:20px 0}
+.qaBox details,.qaBox small{font-size:12px;color:#476456}
+.qaBox form,.qaBox select{background:white;border:1px solid #b6cdc4;border-radius:12px;padding:10px;width:100%;margin:10px 0;color:#143d33}
+.qaBox input{background:white;color:#143d33}
+.qaBox form button{border-radius:50%;background:#184f40;color:white;padding:6px}
+.qaBox footer{border-top:1px solid #d4ddce}
+@media(max-width:760px){.qaLaunch{position:fixed;right:16px;bottom:18px;z-index:20;box-shadow:0 4px 12px #193f3833}.qaBox>footer{padding:8px 14px}}

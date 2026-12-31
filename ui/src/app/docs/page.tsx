@@ -6,6 +6,7 @@ export const dynamic = "force-static";
 
 const DOC_SOURCES: Array<{ slug: string; title: string; filename: string; group: string; bundled: string; relPath: string }> = [
   { slug: "workspace", title: "Workspace guide", filename: "WORKSPACE.md", group: "Start Here", bundled: "src/content/docs/WORKSPACE.md", relPath: "docs/WORKSPACE.md" },
+  { slug: "quiet_ai", title: "Quiet AI and MCP", filename: "QUIET_AI.md", group: "Start Here", bundled: "src/content/docs/QUIET_AI.md", relPath: "docs/QUIET_AI.md" },
   { slug: "readme", title: "README", filename: "README.md", group: "Start Here", bundled: "src/content/docs/README.md", relPath: "README.md" },
   { slug: "agents", title: "Build Contract", filename: "AGENTS.md", group: "Start Here", bundled: "src/content/docs/AGENTS.md", relPath: "AGENTS.md" },
   { slug: "meko", title: "Meko Cloud Contract", filename: "docs/MEKO.md", group: "Specifications", bundled: "src/content/docs/MEKO.md", relPath: "docs/MEKO.md" },

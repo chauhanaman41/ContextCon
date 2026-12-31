@@ -1,0 +1,40 @@
+import pytest
+from fastapi import HTTPException
+
+from src.domain.workspace import RIGHTS
+from src.services.quiet import Question, answer, context
+from src.services.workspace import view, validate_copy
+from tests.unit.test_workspace import workspace, change, POLICY
+
+
+@pytest.mark.parametrize("role", sorted(RIGHTS))
+def test_scoped_timeline_and_tools(role):
+    state=workspace()
+    change(state,"policy",policy=POLICY)
+    change(state,"hold",account="AC101")
+    data=view(state,role)
+    account,tools,payload=context(data,Question(role=role,question="Show history AC101 person@example.invalid"),[])
+    assert account=="AC101"
+    assert "AC101" not in str(payload) and "person" not in str(payload)
+    assert set(tools)&{"protect","hold","plan","optout","resolve","release"} <= RIGHTS[role]
+    text,suggestion=answer(data,role,"history",account)
+    assert suggestion is None
+    assert ("ticket:" in text)==(role=="support")
+    assert ("consent:" in text)==(role=="privacy")
+    assert ("owner:" in text)==(role=="sales")
+    change(state,"delete",account="AC101")
+    assert "AC101" not in view(state,role)["history"]
+    with pytest.raises(HTTPException):
+        context(view(state,role),Question(role=role,question="History",account="AC101"),[])
+
+
+@pytest.mark.parametrize("bad",["50% off","{{other}}","free trial","Visit https://example.com","guaranteed","SSO"])
+def test_generated_copy_safety(bad):
+    draft={"choice":"0","messages":["Hello {{first_name}}, welcome back.","Hi {{first_name}}, "+bad]}
+    with pytest.raises(ValueError):
+        validate_copy(draft,POLICY)
+
+
+def test_approved_copy_format():
+    draft={"choice":"0","messages":["Hello {{first_name}}, welcome back.","Hi {{first_name}}, ready to start?"]}
+    assert validate_copy(draft,POLICY)==draft
