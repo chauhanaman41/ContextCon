@@ -16,7 +16,7 @@ const visible = async locator => {
   try { await expect(locator).toBeVisible({timeout: 75000}); }
   catch (error) {
     const page = locator.page();
-    console.error("Missing", locator.toString(), "alert", (await page.locator('[role="alert"]').first().textContent({timeout:500}).catch(()=>"none"))?.slice(0,110));
+    console.error("Missing", locator.toString(), "alert", (await page.locator('[role="alert"]').first().textContent({timeout:500}).catch(()=>"none"))?.slice(0,110), String(error.message).slice(0,220));
     throw error;
   }
 };
@@ -122,14 +122,14 @@ try {
   await page.getByText("Use sample passage").click();
   await page.getByRole("button",{name:"Save policy"}).click();
   await page.getByRole("button",{name:"Confirm"}).click();
-  await visible(page.getByText("Contact policy saved."));
+  await visible(page.locator(".notice").getByText("Contact policy saved."));
   await page.reload({waitUntil:"domcontentloaded"});
   await visible(page.locator(".stats"));
   await expect(page.locator(".deskInner h1")).toHaveText("CRM import");
   await page.getByRole("button",{name:/Load sample CSV/}).click();
   await page.getByRole("button",{name:"Import accounts"}).click();
   await page.getByRole("button",{name:"Confirm"}).click();
-  await visible(page.getByText("CRM snapshot imported."));
+  await visible(page.locator(".notice").getByText("CRM snapshot imported."));
   await page.reload({waitUntil:"domcontentloaded"});
   await visible(page.locator(".stats"));
   await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");

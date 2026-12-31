@@ -16,9 +16,10 @@ try {
   page.setDefaultTimeout(20000);
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   page.on("response", (r) => {
-    const isLocalLabOffline =
-      !process.argv.includes("--hosted") && r.status() === 503 && r.url().includes("/api/proxy/health");
-    if (r.status() >= 500 && !isLocalLabOffline) failedAssets.push(`${r.status()} ${r.url()}`);
+    // /api/proxy/health is an operator-only endpoint; Vercel intentionally omits QH_OPERATOR_TOKEN.
+    const isOperatorHealthUnconfigured =
+      r.status() === 503 && r.url().includes("/api/proxy/health");
+    if (r.status() >= 500 && !isOperatorHealthUnconfigured) failedAssets.push(`${r.status()} ${r.url()}`);
   });
 
   // 1. Check all public routes at 1280px and 390px for zero overflow & valid headings.
