@@ -8,8 +8,16 @@ const SAMPLES: Record<string, { bundled: string; path: string; type: string }> =
   brand: { bundled: "src/content/samples/brand.md", path: "data/synthetic/brand.md", type: "text/markdown; charset=utf-8" },
 };
 
+// Emit each attachment at build time, before serverless file tracing.
+export const dynamic = "force-static";
+export const dynamicParams = false;
+export function generateStaticParams() {
+  return Object.keys(SAMPLES).map(name => ({ name }));
+}
+
 export async function GET(_: Request, context: { params: Promise<{ name: string }> }) {
   const { name } = await context.params;
+  if (!Object.hasOwn(SAMPLES, name)) return new Response(null, { status: 404 });
   const entry = SAMPLES[name];
   if (!entry) return new Response(null, { status: 404 });
   const bundled = resolve(process.cwd(), entry.bundled);

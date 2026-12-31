@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DocsViewer, type DocEntry } from "@/components/docs-viewer";
 
-export const dynamic = "force-dynamic";
+export const dynamic = "force-static";
 
 const DOC_SOURCES: Array<{ slug: string; title: string; filename: string; group: string; bundled: string; relPath: string }> = [
   { slug: "workspace", title: "Workspace guide", filename: "WORKSPACE.md", group: "Start Here", bundled: "src/content/docs/WORKSPACE.md", relPath: "docs/WORKSPACE.md" },
