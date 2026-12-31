@@ -55,6 +55,7 @@ def apply_registry_sql(admin_conn: psycopg.Connection) -> None:
         if cur.fetchone() is None:
             admin_conn.execute((DB_DIR / "registry.sql").read_text(encoding="utf-8"))
     admin_conn.execute((DB_DIR / "workspace.sql").read_text(encoding="utf-8"))
+    admin_conn.execute((DB_DIR / "auth_and_jobs.sql").read_text(encoding="utf-8"))
     admin_conn.execute((DB_DIR / "control_extensions.sql").read_text(encoding="utf-8"))
     admin_conn.commit()
 

@@ -39,8 +39,8 @@ export default function Home(){
  [Layers3,"Review one recommendation","Research, audience, copy and channel agents prepare a single plan. Holds and opt-outs take priority."],
  [BookOpen,"Learn from outcomes","Bring results back from your CRM. Review the evidence before a lesson influences the next plan."]
  ].map(([Icon,title,desc],j)=><article key={j}><div><Icon/>0{j+1}</div><h3>{String(title)}</h3><p>{String(desc)}</p></article>)}</div></section>
- <section id="teams"><div className="wrap teamGrid"><div><div className="kicker">WORKSPACES</div><h2>Start with <br/><em>your role.</em></h2><p>Each team sees the decisions it needs to make. Access stays with the permissions set by your operator.</p></div>
- <div>{roles.map(r=><Link key={r.id} href={"/tool?role="+r.id}><r.icon/><div><b>{r.title}</b><small>{r.summary}</small></div><ArrowUpRight/></Link>)}</div></div></section>
+ <section id="teams"><div className="wrap teamGrid"><div><div className="kicker">ONE WORKSPACE</div><h2>Work solo or <br/><em>with your team.</em></h2><p>Manage campaigns, contact rules and customer requests in one place. Invite teammates and choose which tools they can use.</p></div>
+ <div>{roles.map(r=><Link key={r.id} href={"/tool?role="+r.id}><r.icon/><div><b>{r.tool}</b><small>{r.summary}</small></div><ArrowUpRight/></Link>)}</div></div></section>
  <section className="wrap chapter" id="results"><div className="kicker">INTEGRATION REPORT · SEED 101 · SIMULATED</div>
  <h2>What the first run <em>showed.</em></h2><p>Conversion was lower with memory enabled. The original run generated different proposals in each arm, so this difference cannot be attributed to memory alone.</p>
  <div className="scores">{[["Memory on","6.22%","28 of 450"],["Memory off","6.44%","29 of 450"],["Holdout","14.00%","7 of 50"]].map(v=><div key={v[0]}>{v[0]}<strong>{v[1]}</strong><small>{v[2]} converted</small></div>)}</div>

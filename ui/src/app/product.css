@@ -253,3 +253,19 @@ button:disabled{opacity:.48;cursor:not-allowed}
 .teamBadge.owner,.teamBadge.accepted{background:#e4f2eb;color:#14523f}
 .teamBadge.pending{background:#fdf3dc;color:#7a5410}
 .teamBadge.revoked,.teamBadge.expired{background:#faeaea;color:#8a2c2c}
+
+.rail .profile{display:flex;align-items:center;min-width:0;margin:20px 0 12px}
+.workspacePicker{width:100%;min-width:0;border:1px solid var(--stroke);padding:9px;background:white;border-radius:10px;font-size:13px}
+.railRoles{margin:4px 0 12px;padding:8px 0 14px;border:0;border-bottom:1px solid var(--stroke)}
+.railRoleBtn{padding:9px 11px;font-size:13px;gap:10px}
+.railRoleBtn:hover,.railRoleBtn.active{background:#dce8da;color:#184f40}
+.rail .railEnd{padding-top:12px}
+@media(max-width:920px){
+ .rail{grid-template-columns:minmax(0,1fr) auto;min-width:0}
+ .rail .profile{margin:0}
+ .workspacePicker,.railRoles{grid-column:1/-1}
+ .railRoles{display:flex;overflow-x:auto;margin:0;padding:0 0 8px;gap:4px}
+ .railRoles small{display:none}
+ .railRoleBtn,.rail nav button{flex-shrink:0;white-space:nowrap}
+ .railRoles,.rail nav,.deskBody{min-width:0}
+}

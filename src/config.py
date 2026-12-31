@@ -96,6 +96,7 @@ class Settings:
     guard_wall_ms: int = 800
     workspace_roles: tuple[str,...] = ()
     agent_keys: dict[str,str] = field(default_factory=dict,repr=False)
+    clerk_secret_key: str = ""
     clerk_issuer: str = ""
     clerk_jwks_url: str = ""
     clerk_audience: str = ""
@@ -117,6 +118,12 @@ class Settings:
             file_values = {k: str(v) for k, v in raw.items() if v is not None}
 
         source: Mapping[str, str] = os.environ if environ is None else environ
+        # Local monorepo development shares the existing server-only Clerk key.
+        # Never import the dashboard's operator credentials or change explicit test settings.
+        local_ui = REPO_ROOT / "ui" / ".env.local"
+        if (env_file is None and environ is None and local_ui.is_file()
+                and not (source.get("CLERK_SECRET_KEY") or file_values.get("CLERK_SECRET_KEY"))):
+            file_values["CLERK_SECRET_KEY"] = dotenv_values(local_ui).get("CLERK_SECRET_KEY") or ""
 
         def get(key: str, default: str = "") -> str:
             if key in source and source[key] != "":
@@ -159,6 +166,7 @@ class Settings:
             model_api_key=get("MODEL_API_KEY"),
             allowed_origin=get("QH_ALLOWED_ORIGIN", "http://localhost:3000"),
             guard_wall_ms=wall_val,
+            clerk_secret_key=get("CLERK_SECRET_KEY"),
             clerk_issuer=get("CLERK_ISSUER"),
             clerk_jwks_url=get("CLERK_JWKS_URL"),
             clerk_audience=get("CLERK_AUDIENCE"),
@@ -185,6 +193,7 @@ class Settings:
                 self.amp_admin_dsn,
                 self.holdout_hmac_secret,
                 self.qh_operator_token,
+                self.clerk_secret_key,
                 self.model_api_key,
             )
             if v

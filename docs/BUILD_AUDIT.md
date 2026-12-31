@@ -1,5 +1,16 @@
 # Quiet Hours implementation and live integration audit
 
+## Clerk onboarding and workspace access
+
+**The signed-in workspace opens directly.** The old form and browser-wide role, name and workspace preferences have been retired. Owners see campaign, policy, support, account protection and privacy tools in one workspace. Membership controls shared tools. An unavailable or revoked workspace shows a recovery action. A missing Meko key warns the user without hiding account controls.
+
+- Local Chrome, production Next.js, FastAPI, Clerk development and AMP were exercised together. A stale browser role and an unrelated workspace ID did not determine the signed-in view. All 13 tool tabs worked at 1280 and 390 pixels. Saving the policy opened CRM import on reload. Importing eight synthetic contacts opened Campaign plan on reload.
+- A second development identity accepted an invitation restricted to Lifecycle. It could not select Privacy through a query parameter. Switching to its own workspace restored all five tools. Clerk test identities were removed. Synthetic membership and audit records remain in AMP.
+- The local listener now matches the Clerk localhost redirect. The API allows five seconds of clock drift during JWT verification. Invite acceptance checks the verified primary Clerk address. Job execution stays bound to the original workspace and polling checks current role access.
+- Both schema scripts replayed successfully in a rolled-back AMP transaction. All 105 Python tests passed with one Starlette deprecation warning. The Next.js production build passed.
+
+See [the workspace guide](WORKSPACE.md) and [the live Chrome check](../ui/scripts/check-onboarding.mjs). The separate Render API needs its server-only Clerk secret for invitations. This was a local build and integration check, with no hosted release. The earlier operator-only runs below describe the previous deployment.
+
 ## CRM integration after the IP allowlist update
 
 **AMP migration passed.** The configured PostgreSQL writer connected with verify-full TLS. The additive [workspace migration](../db/workspace.sql) ran without resetting the database. The runtime role app_rw passed all eight privilege checks across crm_workspace and crm_audit. Setup discovered 49 Meko tools and verified ten previously recorded checks in the pinned manifest. This did not rerun the Day 0 experiments.

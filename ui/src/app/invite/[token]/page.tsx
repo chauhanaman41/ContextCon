@@ -35,9 +35,6 @@ export default function InviteAcceptPage() {
       }
       setRoles(Array.isArray(data.roles) ? data.roles : []);
       setState("done");
-      if (data.workspace_id) {
-        sessionStorage.setItem("qh-workspace-id", data.workspace_id);
-      }
     } catch {
       setState("error");
       setMessage("Unable to reach the workspace backend. Please try again.");

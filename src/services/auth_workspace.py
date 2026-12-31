@@ -55,6 +55,13 @@ def tenant_key_for_workspace(base_tenant: str, workspace_id: str | None) -> str:
     return f"{base_tenant}:ws:{workspace_id}"
 
 
+def member_roles(row: dict[str, Any]) -> tuple[str, ...]:
+    """An owner's tools never depend on a previous invitation or UI selection."""
+    if row["is_owner"]:
+        return ALL_ROLES
+    return tuple(role for role in ALL_ROLES if role in (row["roles"] or []))
+
+
 def ensure_membership(
     conn: Any,
     principal: Principal,
@@ -94,7 +101,7 @@ def ensure_membership(
         ).fetchone()
         if not row:
             raise PermissionDeniedError("You do not have access to that workspace.")
-        roles = tuple(r for r in ALL_ROLES if r in (row["roles"] or []))
+        roles = member_roles(row)
         return WorkspaceMembership(
             workspace_id=row["workspace_id"],
             tenant_key=tenant_key_for_workspace(base_tenant, row["workspace_id"]),
@@ -129,7 +136,7 @@ def ensure_membership(
                        WHERE workspace_id = %s AND user_id = %s""",
                     (principal.email, principal.display_name, ws_id, principal.user_id),
                 )
-            roles = tuple(r for r in ALL_ROLES if r in (member["roles"] or []))
+            roles = member_roles(member)
             return WorkspaceMembership(
                 workspace_id=member["workspace_id"],
                 tenant_key=tenant_key_for_workspace(base_tenant, member["workspace_id"]),
@@ -183,7 +190,7 @@ def list_user_workspaces(conn: Any, user_id: str) -> list[dict[str, Any]]:
         {
             "workspace_id": r["workspace_id"],
             "is_owner": bool(r["is_owner"]),
-            "roles": list(r["roles"] or []),
+            "roles": list(member_roles(r)),
             "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
         }
         for r in rows
@@ -238,7 +245,7 @@ def list_team(conn: Any, membership: WorkspaceMembership) -> dict[str, Any]:
                 "email": m["email"],
                 "display_name": m["display_name"],
                 "is_owner": bool(m["is_owner"]),
-                "roles": list(m["roles"] or []),
+                "roles": list(member_roles(m)),
                 "created_at": m["created_at"].isoformat() if m.get("created_at") else None,
             }
             for m in members
@@ -257,6 +264,8 @@ def create_invite(
 ) -> dict[str, Any]:
     if not membership.is_owner:
         raise PermissionDeniedError("Only the workspace owner can invite teammates.")
+    if membership.email and membership.email.lower() == email.strip().lower():
+        raise InviteError("You already own this workspace.")
     cleaned_email = email.strip().lower()
     if "@" not in cleaned_email or "." not in cleaned_email.split("@")[-1]:
         raise InviteError("Enter a valid teammate email address.")
@@ -337,10 +346,10 @@ def accept_invite(conn: Any, principal: Principal, raw_token: str) -> dict[str, 
         raise InviteError("This invitation has already been used.")
     if inv["expires_at"] <= datetime.now(timezone.utc):
         raise InviteError("This invitation has expired.")
-    if principal.email and inv["email"] and principal.email.lower() != inv["email"].lower():
-        raise PermissionDeniedError(
-            f"This invitation was issued for {inv['email']}. Sign in with that email to accept."
-        )
+    if not principal.email or principal.email.lower() != inv["email"].lower():
+        raise PermissionDeniedError("Sign in with the verified email this invitation was issued to.")
+    if inv["invited_by"] == principal.user_id or inv["workspace_id"] == _make_workspace_id(principal.user_id):
+        raise InviteError("You already own this workspace.")
 
     roles = sorted({r for r in (inv["roles"] or []) if r in VALID_ROLE_SET})
     conn.execute(

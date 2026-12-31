@@ -1,7 +1,8 @@
 """Real Clerk RS256 JWT verification via JWKS with TTL caching."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from urllib.parse import quote
 import hmac
 import threading
 import time
@@ -23,6 +24,24 @@ class Principal:
     display_name: str | None = None
     is_operator: bool = False
     issuer: str | None = None
+
+
+def verified_invitee(principal: Principal, secret: str) -> Principal:
+    """Resolve the verified primary address even for sessions without email claims."""
+    if not secret:
+        raise RuntimeError("Clerk invitation verification is not configured.")
+    response = httpx.get(
+        "https://api.clerk.com/v1/users/" + quote(principal.user_id, safe=""),
+        headers={"Authorization": "Bearer " + secret}, timeout=10,
+    )
+    response.raise_for_status()
+    user = response.json()
+    primary = user.get("primary_email_address_id")
+    if user.get("id") == principal.user_id and primary:
+        for item in user.get("email_addresses", []):
+            if item.get("id") == primary and (item.get("verification") or {}).get("status") == "verified":
+                return replace(principal, email=item["email_address"].strip().lower())
+    raise PermissionError("Verify your primary Clerk email before accepting this invitation.")
 
 
 class ClerkVerifier:
@@ -109,6 +128,7 @@ class ClerkVerifier:
                 issuer=self.issuer,
                 audience=self.audience,
                 options=options,
+                leeway=5,  # Account for small issuer / API clock differences.
             )
         except jwt.ExpiredSignatureError as exc:
             raise AuthError("Session token expired") from exc

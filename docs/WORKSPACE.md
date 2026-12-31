@@ -5,10 +5,14 @@ Quiet Hours helps one organization review customer contact decisions. The CRM wo
 ## Connect a workspace
 
 1. Start with a dedicated, verified Meko deployment following [the Meko contract](MEKO.md). For an existing deployment, apply [workspace.sql](../db/workspace.sql) once as the AMP bootstrap admin after the control registry exists. New deployments apply it during registry bootstrap. Keep admin secrets off the web server. Do not reset or reseed historical schemas.
-2. Set QH_WORKSPACE_ROLES in the backend environment to the smallest comma-separated set needed by the authenticated operator. Available values are lifecycle, operations, support, sales and privacy. Empty grants deny all CRM access. All users of one local proxy share its operator identity and grants. Keep the service on loopback. Use separately authenticated operator instances with distinct QH_OWNER_SUBJECT and QH_OPERATOR_TOKEN for separate people. A shared public deployment requires a trusted identity gateway and per-user authorization. Onboarding sets the display name and preferred view for one browser tab only.
+2. Apply [the membership and jobs migration](../db/auth_and_jobs.sql) after workspace.sql. Configure Clerk on the UI server with `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY`. FastAPI needs the corresponding `CLERK_ISSUER`, `CLERK_AUTHORIZED_PARTIES` and server-only `CLERK_SECRET_KEY` for verified invitation acceptance. Local FastAPI can read the existing secret from ui/.env.local. Set the secret separately on Render. Use the same dashboard origin in QH_ALLOWED_ORIGIN and Clerk. QH_WORKSPACE_ROLES limits headless operator requests. Signed-in users receive permissions from AMP membership.
 3. Supply distinct Meko identities through MEKO_RESEARCH_KEY, MEKO_SEGMENTATION_KEY, MEKO_COPY_KEY, MEKO_CHANNEL_KEY and MEKO_ANALYTICS_KEY. Allow the required ops artifact reads and deny raw access. Research needs brand knowledge search, copy needs promoted ops search. Keep ownership and promotion privileges on the backend only. Confirm each credential's actual account and datapack grants in Meko. Different token strings alone cannot establish separate accounts. For new lab runs, supply the additional bidder and analyst keys in [.env.example](../.env.example). The original restricted identity is retained for infrastructure checks and the arbiter.
 4. Keep the same private HMAC secret across operator instances sharing a tenant. Rotate previously exposed credentials before using real data and plan a migration for existing tombstones if changing the HMAC secret.
 5. Set QH_OPERATOR_TOKEN in ui/.env.local to match the backend. Use QH_ALLOWED_ORIGIN=http://localhost:3000 on both sides. Run `uv run uvicorn src.api.main:app --host 127.0.0.1 --port 8000` from the repository and `npm.cmd --prefix ui run start` after `npm.cmd --prefix ui run build`. Open http://localhost:3000/tool. The static homepage and historical report are available without a cloud connection.
+
+## Opening the workspace
+
+Sign in at /tool. A new owner starts in Contact policy. After saving a policy the next visit opens CRM import. A fresh snapshot opens Campaign plan. Measured campaigns reopen Lessons for review. The sidebar opens each assigned tool directly. No role selection or invitation is required. Team & invites lets the owner create one-time links. The recipient signs in with the matching verified primary email. A workspace selector separates personal and shared tools. A link to an unassigned tool opens an allowed view instead.
 
 ## Run a campaign review
 
@@ -45,16 +49,11 @@ uv run python -m scripts.check_plan_race --confirm-live
 
 Save the namespace printed by the role suite. If interrupted after deletion and before the second draft, inspect the audit and reconcile ambiguous remote writes first. Then append `--resume <namespace>` to the role command. The script checks the committed action sequence before continuing.
 
-For the read-only browser check, stop any existing local servers. In one PowerShell window start the API against the completed role namespace, using its 32 hexadecimal characters. In another, build and start the UI with the matching server-side token and origin. Run the last command in a third window with Chrome installed.
+For signed-in browser coverage, run local FastAPI and the production UI as described above. Use a Clerk development instance, Chrome and a dedicated AMP test environment. From the repository root run the following commands.
 
 ```powershell
-$env:CRM_TEST_ID = "<namespace>"
-uv run python -c "import os,uuid,uvicorn; from src.api.main import create_app; uvicorn.run(create_app(workspace_test_id=uuid.UUID(os.environ['CRM_TEST_ID']).hex),host='127.0.0.1',port=8000)"
-
-npm.cmd --prefix ui run build
-npm.cmd --prefix ui run start
-
-uv run --with playwright python tests/e2e/workspace_browser.py
+Set-Location ui
+node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live
 ```
 
-The browser check expects 87 synthetic accounts. It visits all role tabs at desktop and mobile widths. The proxy shares one operator, so use the restricted FastAPI checks above for authorization. Read [the audit](BUILD_AUDIT.md) for the distinction between workflow verification and empirical results.
+This creates temporary Clerk development identities, exercises onboarding and an invitation, then removes the identities. Synthetic membership and audit rows persist in AMP. The older operator-only browser regression uses an isolated 87-account workspace and a UI built without Clerk. It does not exercise signed-in onboarding.

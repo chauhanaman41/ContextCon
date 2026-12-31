@@ -2,7 +2,7 @@
 
 ContextCon Challenge 04 · Agentic Marketing
 
-[Quiet Hours workspace](docs/WORKSPACE.md) is a CRM planning tool for lifecycle, operations, support, sales and privacy teams. Open `/tool` to choose a role. Import pseudonymous account data and export an approved plan for review. All in-app delivery remains synthetic.
+[Quiet Hours workspace](docs/WORKSPACE.md) is a CRM planning tool for lifecycle, operations, support, sales and privacy teams. Sign in at `/tool` to open your workspace. Owners can use every tool and invite teammates with limited access. Import pseudonymous account data and export an approved plan for review. All in-app delivery remains synthetic.
 
 The separate [experiment lab](ui/src/app/lab/page.tsx) is at `/lab`. The [historical results](reports/seed-101.json) at `/evidence` describe the previous integration. See the [audit](docs/BUILD_AUDIT.md) for the change in protocol.
 

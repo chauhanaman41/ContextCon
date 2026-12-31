@@ -149,3 +149,11 @@ def test_tenant_isolation_and_hash_properties():
     assert len(_hash_token("raw-invite-secret")) == 64
     assert _hash_token("raw-invite-secret") != "raw-invite-secret"
     assert set(ALL_ROLES) == {"lifecycle", "operations", "support", "sales", "privacy"}
+
+
+def test_authoritative_workspace_roles():
+    from src.services.auth_workspace import member_roles
+
+    assert member_roles({"is_owner": True, "roles": ["support"]}) == ALL_ROLES
+    assert member_roles({"is_owner": False, "roles": ["support", "extra"]}) == ("support",)
+    assert member_roles({"is_owner": False, "roles": []}) == ()

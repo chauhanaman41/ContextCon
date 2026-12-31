@@ -18,13 +18,13 @@ export default function SignUpPage() {
       <div className="authPanel doc-fade-in">
         <div className="kicker">CREATE ACCOUNT</div>
         <h1>Start your workspace</h1>
-        <p>Your account becomes the owner with all five roles. Inviting teammates is optional.</p>
+        <p>Use every tool in your own workspace or join a team by invitation.</p>
         <Suspense fallback={<div className="authFallback">Loading sign-up…</div>}>
           <SignUp
             path="/sign-up"
             routing="path"
             signInUrl="/sign-in"
-            forceRedirectUrl="/tool"
+            fallbackRedirectUrl="/tool"
           />
         </Suspense>
       </div>

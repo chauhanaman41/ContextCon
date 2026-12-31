@@ -10,7 +10,7 @@ from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 import psycopg
 from psycopg.types.json import Jsonb
-from src.auth.clerk import Principal
+from src.auth.clerk import Principal, verified_invitee
 from src.services.auth_workspace import (
     ALL_ROLES,
     InviteError,
@@ -490,6 +490,8 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
         try:
             with db.connection("app_rw") as c:
                 member = _resolve_membership(c, principal, workspace_id)
+                if not member.is_owner:
+                    raise PermissionDeniedError("Only workspace owners can manage the team.")
                 return list_team(c, member)
         except PermissionDeniedError as exc:
             raise HTTPException(403, str(exc)) from exc
@@ -561,8 +563,15 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
         key: str = Depends(idem),
     ):
         try:
+            if principal.is_operator:
+                raise PermissionDeniedError("Sign in with a personal account to accept an invitation.")
+            invitee = verified_invitee(principal, cfg.clerk_secret_key)
             with db.connection("app_rw") as c:
-                return accept_invite(c, principal, body.token)
+                # Invite-first signups must retain their personal owner workspace.
+                _resolve_membership(c, invitee)
+                return accept_invite(c, invitee, body.token)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
         except PermissionDeniedError as exc:
             raise HTTPException(403, str(exc)) from exc
         except InviteError as exc:
@@ -599,7 +608,7 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
             raise HTTPException(503, _friendly_workspace_error(exc)) from exc
         thread = threading.Thread(
             target=_run_job_bg,
-            args=(job_id, principal, body, key, workspace_id),
+            args=(job_id, principal, body, key, member.workspace_id),
             daemon=True,
         )
         thread.start()
@@ -617,6 +626,8 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                 job = get_job(c, member.workspace_id, job_id)
                 if not job:
                     raise HTTPException(404, "Job not found.")
+                if job["role_name"] not in member.roles:
+                    raise PermissionDeniedError("This workspace tool is not assigned to you.")
                 return job
         except HTTPException:
             raise

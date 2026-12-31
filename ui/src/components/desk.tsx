@@ -2,10 +2,11 @@
 
 import {useEffect,useState,useRef} from "react"
 import Link from "next/link"
+import {UserButton} from "@clerk/nextjs"
 import {Wordmark} from "./site-nav"
 import {TeamPanel} from "./team-panel"
 import {roles} from "@/lib/roles"
-import {ArrowRight,BookOpen,Check,ChevronDown,Download,FileText,History,Layers,RefreshCw,Search,ShieldCheck,UploadCloud,X,AlertCircle,ArrowLeftRight,ClipboardList,Users} from "lucide-react"
+import {ArrowRight,BookOpen,Check,Download,FileText,History,Layers,RefreshCw,Search,ShieldCheck,UploadCloud,X,AlertCircle,ClipboardList,Users} from "lucide-react"
 
 type Role=typeof roles[number]
 type Row={account:string;[k:string]:string}
@@ -96,8 +97,16 @@ function Importer({results,busy,approvedIds,submit}:{results?:boolean;busy:boole
  </section>
 }
 
-export function Desk({role,name,leave,switchRole,workspaceId,isOwner,grantedRoles}:{role:Role;name:string;leave:()=>void;switchRole?:(roleId:string)=>void;workspaceId?:string|null;isOwner?:boolean;grantedRoles?:string[]}){
- const [tab,select]=useState(0),[showTeam,setShowTeam]=useState(false),[data,set]=useState<Data>(),[busy,wait]=useState(false),[busyAction,setBusyAction]=useState(""),[elapsed,setElapsed]=useState(0)
+type DeskProps = {
+ role:Role; startTab:number; name:string; workspaceId:string; isOwner:boolean; clerk:boolean; warning:string
+ grantedRoles:string[]; switchRole:(roleId:string)=>void
+ workspaces:{workspace_id:string;is_owner:boolean}[]; changeWorkspace:(id:string)=>void
+}
+
+export function Desk({role,startTab,name,switchRole,workspaceId,isOwner,grantedRoles,clerk,warning,workspaces,changeWorkspace}:DeskProps){
+ const areas=roles.filter(r=>grantedRoles.includes(r.id))
+ const canManage=grantedRoles.includes("operations")
+ const [tab,select]=useState(startTab),[showTeam,setShowTeam]=useState(false),[data,set]=useState<Data>(),[busy,wait]=useState(false),[busyAction,setBusyAction]=useState(""),[elapsed,setElapsed]=useState(0)
  const [error,fail]=useState(""),[notice,say]=useState(""),[search,query]=useState(""),[filter,filterBy]=useState("All")
  const [confirm,ask]=useState<{label:string;action:string;payload:object;detail:string}>()
  const retry=useRef({body:"",key:""})
@@ -175,7 +184,7 @@ export function Desk({role,name,leave,switchRole,workspaceId,isOwner,grantedRole
  const found=base.filter(r=>r.account.toLowerCase().includes(search.toLowerCase())&&(filter==="All"||filter===r[col]))
  const plan=Object.entries(data?.plan||{})
  const needsPolicy=Boolean(data&&!data.policy&&(id==="lifecycle"||id==="operations"))
- const needsImport=Boolean(data&&data.rows.length===0&&(id==="lifecycle"||id==="operations"))
+ const needsImport=Boolean(data&&data.status!=="measured"&&(!data.rows.length||!data.snapshot||Date.parse(data.snapshot)<=Date.now()-86400000)&&(id==="lifecycle"||id==="operations"))
  function download(fresh:Data){
   if(fresh.status!=="approved")return
   const plan=Object.entries(fresh.plan)
@@ -190,29 +199,33 @@ export function Desk({role,name,leave,switchRole,workspaceId,isOwner,grantedRole
   :`Working with Meko Cloud…${elapsed>=2?` (${elapsed}s)`:""}`
  return <div className="workspace">
  <aside className="rail"><Wordmark/>
- <button className="profile" onClick={leave}><div className="avatar">{Array.from(name)[0].toUpperCase()}</div><div><b>{name}</b><small>{role.title}</small></div><ChevronDown size={16}/></button>
- <nav>
+ <div className="profile">
+  {clerk?<UserButton/>:<div className="avatar">{Array.from(name)[0].toUpperCase()}</div>}
+  <div><b>{name}</b><small>{clerk?(isOwner?"Workspace owner":"Team member"):"Local operator"}</small></div>
+ </div>
+ {workspaces.length>1&&<select className="workspacePicker" aria-label="Active workspace" value={workspaceId} disabled={busy} onChange={e=>changeWorkspace(e.target.value)}>
+  {workspaces.map(w=><option key={w.workspace_id} value={w.workspace_id}>{w.is_owner?"My workspace":"Shared workspace"} · {w.workspace_id.slice(-6)}</option>)}
+ </select>}
+ {areas.length>1&&<div className="railRoles" role="group" aria-label="Workspace tools">
+  <small>WORKSPACE</small>
+  {areas.map(r=><button key={r.id} type="button" disabled={busy&&!!busyAction&&busyAction!=="load"} aria-pressed={!showTeam&&r.id===id}
+    className={"railRoleBtn"+(!showTeam&&r.id===id?" active":"")} onClick={()=>r.id===id?go(0):switchRole(r.id)}>
+    <r.icon size={16}/><span>{r.tool}</span>
+  </button>)}
+ </div>}
+ <nav aria-label="Current tools">
   {role.tabs.map((t,i)=>{const Icon=i===0?role.icon:tabIcons[i];return <button onClick={()=>go(i)} aria-current={!showTeam&&tab===i?"page":undefined} key={t}><Icon size={18}/>{t}</button>})}
-  <button onClick={()=>{setShowTeam(true);say("");fail("")}} aria-current={showTeam?"page":undefined}><Users size={18}/>Team &amp; invites</button>
+  {clerk&&isOwner&&<button onClick={()=>{setShowTeam(true);say("");fail("")}} aria-current={showTeam?"page":undefined}><Users size={18}/>Team &amp; invites</button>}
  </nav>
- {switchRole&&(isOwner||(grantedRoles&&grantedRoles.length>1))&&(
-  <div className="railRoles" aria-label="Switch workspace role">
-   <small>{isOwner?"ALL ROLES (OWNER)":"YOUR ROLES"}</small>
-   {roles.filter(r=>!grantedRoles||grantedRoles.includes(r.id)).map(r=>(
-    <button key={r.id} type="button" className={"railRoleBtn"+(!showTeam&&r.id===id?" active":"")} onClick={()=>switchRole(r.id)}>
-     <r.icon size={14}/><span>{r.title}</span>
-    </button>
-   ))}
-  </div>
- )}
- <div className="railEnd"><Link href="/docs"><FileText size={17}/>Field guide</Link><button onClick={leave}><ArrowLeftRight size={17}/>Switch role</button></div>
+ <div className="railEnd"><Link href="/docs"><FileText size={17}/>Field guide</Link></div>
  </aside>
  <section className="deskBody">
- <div className="topline"><span>{showTeam?"Workspace":role.title} / <b>{title}</b></span><button className="iconBtn" title="Refresh workspace" aria-label="Refresh workspace" disabled={busy} onClick={()=>sync()}><RefreshCw className={busy?"animate-spin":""}/></button></div>
+ <div className="topline"><span>{showTeam?"Workspace":role.tool} / <b>{title}</b></span><button className="iconBtn" title="Refresh workspace" aria-label="Refresh workspace" disabled={busy} onClick={()=>sync()}><RefreshCw className={busy?"animate-spin":""}/></button></div>
  <div className="deskInner doc-fade-in" key={title}>
  {showTeam?<TeamPanel workspaceId={workspaceId}/>:<>
- <div className="kicker">{tab===0?"WELCOME, "+name.toUpperCase():role.title.toUpperCase()}</div>
+ <div className="kicker">{tab===0?"WELCOME, "+name.toUpperCase():role.tool.toUpperCase()}</div>
  <h1>{title}</h1><p>{intros[title]}</p>
+ {warning&&<p className="setupNote" role="status">{warning}</p>}
  {error&&<div className="errorBox" role="alert"><AlertCircle/><div><b>Couldn’t complete this request</b><p>{error}</p><button onClick={()=>sync()}>Refresh workspace</button> · <Link href="/docs">Setup guide</Link></div></div>}
  {busy&&<p role="status" className="notice">{statusText}</p>}
  {notice&&<p role="status" className="notice">{notice}</p>}
@@ -225,23 +238,27 @@ export function Desk({role,name,leave,switchRole,workspaceId,isOwner,grantedRole
   <b>Quick setup checklist</b>
   <div className="onboardingSteps">
    <span className={data.policy?"done":""}>{data.policy?"✓":"1."} Contact policy</span>
-   <span className={data.rows.length>0?"done":""}>{data.rows.length>0?"✓":"2."} CRM CSV snapshot</span>
-   <span className={eligible>0?"done":""}>{eligible>0?"✓":"3."} Build campaign plan</span>
+   <span className={!needsImport?"done":""}>{!needsImport?"✓":"2."} CRM CSV snapshot</span>
+   <span className={plan.length>0?"done":""}>{plan.length>0?"✓":"3."} Build campaign plan</span>
   </div>
-  {id==="lifecycle"&&switchRole&&<button type="button" className="chipBtn" onClick={()=>switchRole("operations")}>Open Marketing operations <ArrowRight size={14}/></button>}
+  {id==="lifecycle"&&canManage&&<button type="button" className="chipBtn" onClick={()=>switchRole("operations")}>Open policy &amp; imports <ArrowRight size={14}/></button>}
   {id==="operations"&&<div className="chipRow">
    {needsPolicy&&<button type="button" className="chipBtn" onClick={()=>go(0)}>Go to Contact policy</button>}
    {needsImport&&<button type="button" className="chipBtn" onClick={()=>go(1)}>Go to CRM import</button>}
   </div>}
  </div>}
+ {id==="operations"&&eligible>0&&grantedRoles.includes("lifecycle")&&<div className="onboardingRail">
+  <b>{eligible} eligible accounts</b>
+  <button type="button" className="chipBtn" disabled={busy} onClick={()=>switchRole("lifecycle")}>Open campaign plan <ArrowRight size={14}/></button>
+ </div>}
  {title==="Contact policy"?<PolicyForm key={data.revision} saved={data.policy} busy={busy} submit={policy=>request("Save contact policy","policy",{policy})}/>:
  title==="CRM import"?<Importer key={data.revision} busy={busy} submit={csv=>request("Import account snapshot","import",{csv})}/>:
  title==="Campaign plan"?<>
  <section className="panel"><div className="sectionTitle"><h3>Outreach review</h3><span className="tag good">{fmt(data.status)}</span></div>
- {!plan.length?<div className="empty"><ClipboardList/><h3>{eligible?"Ready to plan":"No eligible accounts yet"}</h3><p>{eligible?"Create a draft using shared brand context and approved lessons.":"Set a contact policy and import accounts in Marketing operations to unlock planning."}</p>
+ {!plan.length?<div className="empty"><ClipboardList/><h3>{eligible?"Ready to plan":"No eligible accounts yet"}</h3><p>{eligible?"Create a draft using shared brand context and approved lessons.":canManage?"Check your contact policy, imported accounts and holds.":"Ask the workspace owner to check contact policy, imports and holds."}</p>
  <div className="inlineActions">
   <button className="pill" disabled={busy||!eligible} onClick={()=>sync("plan")}>Build campaign plan <ArrowRight size={16}/></button>
-  {!eligible&&switchRole&&<button type="button" className="secondary" onClick={()=>switchRole("operations")}>Open Marketing operations</button>}
+  {!eligible&&!needsPolicy&&!needsImport&&canManage&&<button type="button" className="secondary" onClick={()=>switchRole("operations")}>Open policy &amp; imports</button>}
  </div></div>:<>
  <p>{fmt(data.brief.objective||"")} · Review {fmt(data.brief.priority||"")} first · Lead channel {fmt(data.brief.channel||"")}</p>
  <div className="tableScroll"><table><thead><tr><th>Account</th><th>Segment</th><th>Channel</th><th>Personalized template</th></tr></thead>

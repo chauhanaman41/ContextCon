@@ -35,8 +35,16 @@ async def main():
         with psycopg.connect(cfg.amp_admin_dsn, connect_timeout=8) as conn:
             conn.execute("SET LOCAL lock_timeout='5s'")
             conn.execute((REPO_ROOT/"db/workspace.sql").read_text(encoding="utf8"))
+            conn.execute((REPO_ROOT/"db/auth_and_jobs.sql").read_text(encoding="utf8"))
         with db.connection("app_rw") as conn:
-            for table,grants in (("crm_workspace",["SELECT","INSERT","UPDATE"]),("crm_audit",["SELECT","INSERT"])):
+            for table,grants in (
+                ("crm_workspace",["SELECT","INSERT","UPDATE"]),("crm_audit",["SELECT","INSERT"]),
+                ("user_workspaces",["SELECT","INSERT","UPDATE","DELETE"]),
+                ("workspace_members",["SELECT","INSERT","UPDATE","DELETE"]),
+                ("workspace_invites",["SELECT","INSERT","UPDATE"]),
+                ("workspace_jobs",["SELECT","INSERT","UPDATE"]),
+                ("workspace_rate_events",["SELECT","INSERT","DELETE"]),
+            ):
                 for privilege in ("SELECT","INSERT","UPDATE","DELETE"):
                     allowed = conn.execute("SELECT has_table_privilege(current_user,%s,%s) ok",
                         ("qh_control."+table,privilege)).fetchone()["ok"]
@@ -66,5 +74,5 @@ async def main():
 
 if __name__=="__main__":
     if sys.argv[1:] != ["--confirm-live"]:
-        raise SystemExit("Use --confirm-live to apply db/workspace.sql")
+        raise SystemExit("Use --confirm-live to apply the workspace and membership migrations")
     sys.exit(asyncio.run(main()))

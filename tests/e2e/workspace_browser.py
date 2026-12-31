@@ -2,11 +2,11 @@
 from playwright.sync_api import sync_playwright,expect
 
 CASES = {
-    "Lifecycle & CRM":["Campaign plan","Audience","Lessons","Decision trail"],
-    "Marketing operations":["Contact policy","CRM import","Contact activity"],
-    "Customer success & support":["Support holds","All accounts"],
-    "Sales & partners":["Account protection","All accounts"],
-    "Privacy & compliance":["Consent requests","Access log"],
+    "Campaigns":["Campaign plan","Audience","Lessons","Decision trail"],
+    "Policy & imports":["Contact policy","CRM import","Contact activity"],
+    "Support holds":["Support holds","All accounts"],
+    "Account protection":["Account protection","All accounts"],
+    "Privacy & consent":["Consent requests","Access log"],
 }
 
 
@@ -17,18 +17,14 @@ def main():
             page=browser.new_page()
             errors=[]
             page.on("pageerror",lambda err:errors.append(type(err).__name__))
-            page.goto("http://localhost:3000/tool")
-            button=page.get_by_role("button",name="Enter workspace")
-            expect(button).to_be_disabled()
-            page.get_by_placeholder("Your name").fill("CRM test")
-            page.get_by_text(role,exact=True).click()
-            expect(button).to_be_enabled()
-            with page.expect_response(lambda r: "/api/proxy/workspace?role=" in r.url, timeout=45000) as loaded:
-                button.click()
+            area = dict(zip(CASES, ["lifecycle","operations","support","sales","privacy"]))[role]
+            with page.expect_response(lambda r: "/api/proxy/workspace?role=" in r.url, timeout=75000) as loaded:
+                page.goto("http://localhost:3000/tool?role="+area)
+            expect(page.locator(".railRoleBtn.active")).to_have_text(role)
             assert loaded.value.status == 200
             data = loaded.value.json()
             assert data["revision"] == 15 and len(data["rows"]) == 87
-            if role == "Lifecycle & CRM":
+            if role == "Campaigns":
                 plan = data["plan"]
                 assert len(plan) == 83 and data["status"] == "draft"
                 assert not {"AC103", "AC105", "AC106", "AC107", "AC108"}.intersection(plan)
@@ -47,8 +43,6 @@ def main():
                     page.locator(".rail nav").get_by_text(tab,exact=True).click()
                     expect(page.get_by_role("heading",level=1)).to_have_text(tab)
                     assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth"),(role,tab,width)
-            page.locator("button.profile").click()
-            expect(button).to_be_visible()
             assert not errors,errors
             print(role,"passed",flush=True)
             page.close()

@@ -9,6 +9,10 @@ CREATE TABLE IF NOT EXISTS qh_control.user_workspaces (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Older installations allowed only one active user per workspace.
+ALTER TABLE qh_control.user_workspaces
+    DROP CONSTRAINT IF EXISTS user_workspaces_workspace_id_key;
+
 CREATE INDEX IF NOT EXISTS user_workspaces_ws_idx
     ON qh_control.user_workspaces (workspace_id);
 

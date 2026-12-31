@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server";
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
 const isProtectedRoute = createRouteMatcher([
@@ -5,11 +6,21 @@ const isProtectedRoute = createRouteMatcher([
   "/invite(.*)",
 ]);
 
-export default clerkMiddleware(async (auth, req) => {
+const protectWithClerk = clerkMiddleware(async (auth, req) => {
   if (isProtectedRoute(req)) {
     await auth.protect();
   }
 });
+
+// The headless operator UI is for local development only.
+export default process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+  ? protectWithClerk
+  : function localOnly(request: Request) {
+      const host = new URL(request.url).hostname;
+      return ["localhost","127.0.0.1"].includes(host)
+        ? NextResponse.next()
+        : new NextResponse("Clerk configuration required", { status: 503 });
+    };
 
 export const config = {
   matcher: [
