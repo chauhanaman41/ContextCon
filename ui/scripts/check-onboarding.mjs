@@ -1,4 +1,4 @@
-// Run against local Next + FastAPI and a development Clerk instance only.
+// Run against local Next + FastAPI or the verified hosted project and a development Clerk instance only.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chromium, expect } from "@playwright/test";
@@ -7,7 +7,7 @@ import { createClerkClient } from "@clerk/backend";
 
 const { NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: publishableKey, CLERK_SECRET_KEY: secretKey } = process.env;
 assert(process.argv.includes("--confirm-live") && secretKey?.startsWith("sk_test_") && publishableKey?.startsWith("pk_test_"));
-const baseURL = "http://localhost:3000";
+const baseURL = process.argv.includes("--hosted") ? "https://quiet-hours-self.vercel.app" : "http://localhost:3000";
 const created = [];
 const client = createClerkClient({ secretKey, publishableKey });
 const browser = await chromium.launch({channel:"chrome"});

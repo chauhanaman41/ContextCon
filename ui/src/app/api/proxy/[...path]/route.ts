@@ -6,10 +6,14 @@ import { request as httpsRequest } from "node:https";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const API_BASE = process.env.QH_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+const API_BASE = process.env.QH_API_BASE_URL?.trim() || (process.env.VERCEL_ENV === "production"
+  ? "https://quiet-hours-api.onrender.com/api/v1" : "http://127.0.0.1:8000/api/v1");
 const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
 
 function allowedOriginList(): URL[] {
+  if (process.env.VERCEL_ENV === "production") {
+    return [new URL("https://quiet-hours-self.vercel.app")];
+  }
   const raw = process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000";
   return raw
     .split(",")
