@@ -110,7 +110,7 @@ def create_app(
 
     from contextlib import asynccontextmanager
     from starlette.routing import Route
-    from src.quiet_mcp import RemoteMCP
+    from src.quiet_mcp import RESOURCE, RemoteMCP
 
     allowed_origins = [o.strip() for o in cfg.allowed_origin.split(",") if o.strip()] or ["http://localhost:3000"]
     clerk_verifier = (
@@ -143,6 +143,14 @@ def create_app(
     app.state.verified_checks = checks_state
 
     app.router.routes.append(Route("/mcp", remote, methods=["GET", "POST", "DELETE"]))
+    @app.get("/.well-known/oauth-protected-resource/mcp")
+    @app.get("/.well-known/oauth-protected-resource")
+    def protected_resource():
+        if not clerk_verifier:
+            raise HTTPException(503, "OAuth issuer is not configured")
+        return {"resource": RESOURCE, "authorization_servers": [clerk_verifier.issuer],
+                "bearer_methods_supported": ["header"], "resource_name": "Quiet Hours"}
+
     app.state.clerk_verifier = clerk_verifier
 
     app.add_middleware(
@@ -157,6 +165,8 @@ def create_app(
         request: Request,
         authorization: str | None = Header(default=None),
     ) -> Principal:
+        if "quiet.mcp_user" in request.scope:
+            return request.scope["quiet.mcp_user"]
         origin = request.headers.get("origin")
         if origin and origin not in allowed_origins:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Origin not allowed")

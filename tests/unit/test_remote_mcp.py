@@ -8,7 +8,8 @@ from src import quiet_mcp as qm
 
 def test_remote_mcp(monkeypatch):
     class Verifier:
-        def verify(self, token):
+        def verify(self, token, *, resource):
+            assert resource == qm.RESOURCE
             if token != "test-session":
                 raise qm.AuthError("denied")
 

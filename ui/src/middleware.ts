@@ -8,6 +8,12 @@ const isProtectedRoute = createRouteMatcher([
 
 const protectWithClerk = clerkMiddleware(async (auth, req) => {
   if (isProtectedRoute(req)) {
+    const session = await auth();
+    if (!session.userId) {
+      const login = new URL("/sign-in", req.url);
+      login.searchParams.set("redirect_url", req.nextUrl.pathname + req.nextUrl.search);
+      return NextResponse.redirect(login, { headers: { "Cache-Control": "private, no-store" } });
+    }
     await auth.protect();
   }
 }, { signInUrl: "/sign-in", signUpUrl: "/sign-up" });

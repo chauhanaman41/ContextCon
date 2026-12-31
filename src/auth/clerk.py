@@ -100,13 +100,19 @@ class ClerkVerifier:
             raise AuthError("Token signing key not found in Clerk JWKS")
         return key
 
-    def verify(self, token: str) -> Principal:
+    def verify(self, token: str, *, resource: str | None = None) -> Principal:
         if not token or token.count(".") != 2:
             raise AuthError("Malformed session token")
         try:
             header = jwt.get_unverified_header(token)
         except jwt.InvalidTokenError as exc:
             raise AuthError("Invalid JWT header") from exc
+        typ = str(header.get("typ", "")).lower()
+        if resource:
+            if typ not in {"at+jwt", "application/at+jwt"}:
+                raise AuthError("OAuth access token required")
+        elif typ not in {"jwt", ""}:
+            raise AuthError("Session JWT required")
         alg = header.get("alg")
         kid = header.get("kid")
         if alg != "RS256" or not kid:
@@ -117,7 +123,7 @@ class ClerkVerifier:
             "verify_exp": True,
             "verify_nbf": True,
             "verify_iss": True,
-            "verify_aud": bool(self.audience),
+            "verify_aud": bool(resource or self.audience),
             "require": ["sub", "exp", "iss"],
         }
         try:
@@ -126,7 +132,7 @@ class ClerkVerifier:
                 key=key,
                 algorithms=["RS256"],
                 issuer=self.issuer,
-                audience=self.audience,
+                audience=resource or self.audience,
                 options=options,
                 leeway=5,  # Account for small issuer / API clock differences.
             )
@@ -136,7 +142,9 @@ class ClerkVerifier:
             raise AuthError("Invalid session token") from exc
 
         azp = claims.get("azp")
-        if self.authorized_parties and azp and str(azp).rstrip("/") not in self.authorized_parties:
+        if resource and claims.get("aud") not in (resource, [resource]):
+            raise AuthError("Unexpected OAuth audience")
+        if not resource and self.authorized_parties and azp and str(azp).rstrip("/") not in self.authorized_parties:
             raise AuthError("Token authorized party (azp) is not allowed")
 
         user_id = str(claims.get("sub") or "").strip()

@@ -16,35 +16,54 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 from src.domain.workspace import Role
 
+RESOURCE = "https://quiet-hours-api.onrender.com/mcp"
+DISCOVERY = RESOURCE.removesuffix("/mcp") + "/.well-known/oauth-protected-resource/mcp"
+CHALLENGE = f'Bearer resource_metadata="{DISCOVERY}"'
 session = ContextVar("remote_session", default=None)
 mcp = FastMCP("Quiet Hours")
 
 
+async def _internal(app, principal, method, path, **kwargs):
+    # Pass identity in the private ASGI scope. No public header can assert this field.
+    async def scoped(scope, receive, send):
+        scope["quiet.mcp_user"] = principal
+        await app(scope, receive, send)
+
+    transport = httpx.ASGITransport(app=scoped)
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+        return await client.request(method, "/api/v1/workspace"+path, **kwargs)
+
+
 def request(path="", *, role=None, body=None, key=None):
     base=os.environ.get("QUIET_API_URL","http://127.0.0.1:8000/api/v1").rstrip("/")
-    if session.get():
-        base=f"http://127.0.0.1:{int(os.getenv('PORT','8000'))}/api/v1"
+
     url=urlsplit(base)
-    if url.scheme!="https" and not (url.scheme=="http" and url.hostname in ("localhost","127.0.0.1")):
+    if not session.get() and url.scheme!="https" and not (url.scheme=="http" and url.hostname in ("localhost","127.0.0.1")):
         raise ValueError("HTTPS required outside loopback")
     if session.get():
-        token, ws = session.get()
+        principal, ws, app, loop = session.get()
+        headers = {}
     else:
         ws=os.environ.get("QUIET_WORKSPACE_ID")
         token_path=os.environ.get("QUIET_SESSION_FILE")
         token=Path(token_path).read_text(encoding="utf-8").strip() if token_path else os.environ["QUIET_BEARER_TOKEN"]
+        headers={"Authorization":"Bearer "+token}
     params={}
     if ws:
         params["workspace_id"]=ws
     if role:
         params["role"]=role
-    headers={"Authorization":"Bearer "+token}
     if body is not None:
         if not key or len(key)<8:
             raise ValueError("Supply a stable request ID")
         headers["Idempotency-Key"]=key
-    r=httpx.request("GET" if body is None else "POST",base+"/workspace"+path,
-                    params=params,headers=headers,json=body,timeout=180)
+    method = "GET" if body is None else "POST"
+    kwargs = dict(params=params,headers=headers,json=body,timeout=180)
+    if session.get():
+        task = _internal(app, principal, method, path, **kwargs)
+        r = asyncio.run_coroutine_threadsafe(task, loop).result(timeout=180)
+    else:
+        r = httpx.request(method,base+"/workspace"+path,**kwargs)
     if not r.is_success:
         raise ValueError(f"Workspace returned {r.status_code}. Check permissions, revision and session.")
     return r.json()
@@ -148,12 +167,12 @@ class RemoteMCP:
             try:
                 if scheme.lower() != "bearer" or not token:
                     raise AuthError("Missing token")
-                await run_in_threadpool(self.verifier.verify, token)
+                principal = await run_in_threadpool(self.verifier.verify, token, resource=RESOURCE)
             except AuthError:
-                response = JSONResponse({"detail": "Clerk session required"}, 401,
-                                        headers={"WWW-Authenticate": "Bearer"})
+                response = JSONResponse({"detail": "Clerk OAuth access token required"}, 401,
+                                        headers={"WWW-Authenticate": CHALLENGE})
             else:
-                handle = session.set((token, headers.get("x-quiet-workspace")))
+                handle = session.set((principal, headers.get("x-quiet-workspace"), scope["app"], asyncio.get_running_loop()))
                 try:
                     return await self.manager.handle_request(scope, receive, send)
                 finally:
