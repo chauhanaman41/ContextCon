@@ -52,6 +52,27 @@ async function remoteChecks(page, member=false) {
   assert.equal(profile.account,"AC103");
   assert(!("owner" in profile || "consent" in profile));
   console.log("Public MCP session, discovery and support projection passed");
+  async function tool(name,args) {
+    const result=await call(name,args);
+    assert(!result.isError,name+" failed: "+result.content[0].text.slice(0,110));
+    return JSON.parse(result.content[0].text);
+  }
+  const list=await tool("audience",{role:"lifecycle"});
+  assert.equal(list.total,8);
+  const guidance=await tool("ask_quiet",{role:"lifecycle",question:"Explain this account",account:"AC103",request_id:randomUUID()});
+  assert(guidance.answer.includes("Support hold"));
+  const job=await tool("start_campaign_job",{action:"plan",revision:list.revision,request_id:randomUUID()});
+  let state=job;
+  const deadline=Date.now()+900000;
+  while(["queued","running"].includes(state.status)){
+    assert(Date.now()<deadline,"MCP job timeout");
+    await new Promise(resolve=>setTimeout(resolve,6000));
+    state=await tool("job_status",{job_id:job.job_id});
+  }
+  assert.equal(state.status,"completed",state.error);
+  const review=await tool("campaign_review",{});
+  assert(review.trace.length>0 && review.revision===list.revision+1);
+  console.log("MCP audience, Quiet AI, campaign job, polling and review passed");
 }
 async function user(firstName) {
   const emailAddress = "qh" + randomUUID().slice(0,8) + "+clerk_test@example.com";
@@ -168,7 +189,6 @@ try {
   await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");
   await expect(page.locator(".stats b").first()).toHaveText("8");
   console.log("Saved policy, import and campaign resume passed");
-  await remoteChecks(page);
   if (process.argv.includes("--quiet")) {
     await page.getByRole("button",{name:"Open Quiet AI"}).click();
     await page.getByLabel("Account context").selectOption("AC103");
@@ -206,6 +226,7 @@ try {
   await visible(member.locator(".stats"));
   await expect(member.locator(".railRoleBtn")).toHaveCount(5);
   await expect(member.locator(".deskInner h1")).toHaveText("Contact policy");
+  await remoteChecks(page);
   assert.deepEqual(errors,[]);
   console.log("Invite-first signup, restricted view, forbidden deep link and workspace switch passed");
   }

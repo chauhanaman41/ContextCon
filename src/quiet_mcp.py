@@ -1,4 +1,5 @@
 """Quiet Hours MCP over stdio and authenticated Streamable HTTP. Credentials come from the host, never tool arguments."""
+import asyncio
 import os
 from contextvars import ContextVar
 from functools import wraps
@@ -112,7 +113,8 @@ def _threaded(tool):
     async def invoke(*args, **kwargs):
         if not session.get():
             raise ValueError("Missing remote session")
-        return await run_in_threadpool(tool, *args, **kwargs)
+        # Leave the FastAPI worker pool free to handle the inner REST requests.
+        return await asyncio.to_thread(tool, *args, **kwargs)
     return invoke
 
 

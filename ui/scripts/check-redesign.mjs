@@ -59,6 +59,18 @@ try {
   await page.getByRole("button", { name: "Next example" }).click();
   await expect(page.locator(".preview")).toContainText("Example 2 of 3");
 
+  await page.getByRole("button",{name:"Show another contact decision"}).click();
+  await expect(page.locator(".preview")).toContainText("Example 3 of 3");
+  for (const width of [1051, 1150, 1280, 1366]) {
+    await page.setViewportSize({width,height:860});
+    assert(await page.evaluate(()=>{
+      const bounds = s => document.querySelector(s).getBoundingClientRect();
+      return bounds(".mast .wordmark").right+10 <= bounds(".mast nav").left &&
+        bounds(".mast nav").right+10 <= bounds(".navActions").left &&
+        bounds(".navActions").right <= innerWidth && !bounds(".mast .toggle").width;
+    }),"Crowded header at "+width);
+  }
+
   // Walkthrough modal + Skip
   await page.getByRole("button", { name: /Start guided tour/i }).click();
   await expect(page.getByRole("dialog", { name: "Guided welcome walkthrough" })).toBeVisible();
