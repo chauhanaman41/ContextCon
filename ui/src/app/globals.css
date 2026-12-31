@@ -26,26 +26,116 @@
     --radius: 0.625rem;
   }
 
+  html {
+    scroll-behavior: smooth;
+  }
+
   * {
     @apply border-border;
   }
 
   body {
     @apply bg-background text-foreground antialiased selection:bg-accent selection:text-accent-foreground;
+    overflow-x: clip;
   }
 }
 
-.doc-prose h1 { @apply text-3xl font-semibold tracking-tight mt-2 mb-4; }
-.doc-prose h2 { @apply text-xl font-semibold tracking-tight mt-8 mb-3 pb-2 border-b; }
-.doc-prose h3 { @apply text-base font-semibold mt-6 mb-2; }
-.doc-prose p { @apply text-sm leading-7 text-foreground/90 my-3; }
-.doc-prose ul { @apply list-disc pl-6 my-3 space-y-1 text-sm leading-6; }
-.doc-prose ol { @apply list-decimal pl-6 my-3 space-y-1 text-sm leading-6; }
-.doc-prose code { @apply rounded bg-muted px-1.5 py-0.5 font-mono text-xs; }
-.doc-prose pre { @apply rounded-lg bg-zinc-950 text-zinc-100 p-4 overflow-x-auto my-4 text-xs leading-6; }
-.doc-prose pre code { @apply bg-transparent p-0 text-inherit; }
-.doc-prose table { @apply w-full border-collapse my-4 text-xs; }
-.doc-prose th { @apply border bg-muted/70 px-3 py-2 text-left font-semibold; }
-.doc-prose td { @apply border px-3 py-2 align-top; }
-.doc-prose blockquote { @apply border-l-2 border-primary pl-4 italic text-muted-foreground my-4; }
-.doc-prose a { @apply text-primary underline underline-offset-4 hover:opacity-80; }
+/* Smooth page & document transitions */
+@keyframes qhFadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.doc-fade-in {
+  animation: qhFadeSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Docs viewport-safe editorial layout */
+.docs-shell {
+  width: min(1320px, 100%);
+  margin: 0 auto;
+  padding: 28px clamp(16px, 4vw, 40px) 64px;
+}
+
+.docs-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+@media (min-width: 1024px) {
+  .docs-layout {
+    grid-template-columns: 244px minmax(0, 1fr);
+    gap: 32px;
+  }
+}
+
+.docs-sidebar {
+  position: sticky;
+  top: 96px;
+  max-height: calc(100dvh - 116px);
+}
+
+.docs-sidebar-title,
+.docs-article-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: -0.035em;
+  color: #122f29;
+  line-height: 1.08;
+}
+
+.docs-sidebar-title {
+  font-size: 26px;
+}
+
+.docs-article-title {
+  font-size: clamp(26px, 3vw, 36px);
+}
+
+.docs-card {
+  background: #ffffff;
+  border: 1px solid #dde3db;
+  border-radius: 18px;
+  padding: clamp(20px, 3vw, 36px);
+  box-shadow: 0 3px 12px rgba(18, 47, 41, 0.04);
+}
+
+/* Prose typography & overflow safety */
+.doc-prose {
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.doc-prose h1 { @apply text-2xl sm:text-3xl font-semibold tracking-tight mt-2 mb-4; font-family: Georgia, "Times New Roman", serif; color: #122f29; }
+.doc-prose h2 { @apply text-lg sm:text-xl font-semibold tracking-tight mt-8 mb-3 pb-2 border-b; border-color: #e4e9e2; color: #122f29; }
+.doc-prose h3 { @apply text-base font-semibold mt-6 mb-2; color: #122f29; }
+.doc-prose p { @apply text-[14px] leading-7 text-foreground/90 my-3; }
+.doc-prose ul { @apply list-disc pl-5 sm:pl-6 my-3 space-y-1.5 text-[14px] leading-6; }
+.doc-prose ol { @apply list-decimal pl-5 sm:pl-6 my-3 space-y-1.5 text-[14px] leading-6; }
+.doc-prose code { @apply rounded bg-[#f0f2e9] px-1.5 py-0.5 font-mono text-[12px] text-[#194f41]; overflow-wrap: anywhere; }
+.doc-prose pre { @apply rounded-xl bg-[#122620] text-[#ecf2e9] p-4 overflow-x-auto my-4 text-xs leading-6 max-w-full; }
+.doc-prose pre code { @apply bg-transparent p-0 text-inherit; overflow-wrap: normal; }
+.doc-table-wrap { @apply w-full overflow-x-auto my-4 rounded-xl border; border-color: #dde3db; -webkit-overflow-scrolling: touch; }
+.doc-prose table { @apply w-full border-collapse text-xs min-w-[520px]; }
+.doc-prose th { @apply border-b bg-[#f0f4ef] px-3 py-2.5 text-left font-semibold whitespace-nowrap; border-color: #dde3db; color: #24453a; }
+.doc-prose td { @apply border-b px-3 py-2.5 align-top; border-color: #eef1ec; }
+.doc-prose tr:last-child td { @apply border-b-0; }
+.doc-prose blockquote { @apply border-l-2 border-[#195849] bg-[#f7faf6] rounded-r-lg py-2 px-4 italic text-muted-foreground my-4; }
+.doc-prose a { @apply text-[#195849] underline underline-offset-4 transition-opacity hover:opacity-75; overflow-wrap: anywhere; }
+.doc-prose hr { @apply my-6 border-[#dde3db]; }
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .doc-fade-in {
+    animation: none;
+  }
+}

@@ -69,13 +69,24 @@ class Command(Strict):
 
 
 def parse_rows(data, schema):
-    reader = csv.DictReader(StringIO(data.lstrip("\ufeff")),strict=True)
-    if sorted(reader.fieldnames or []) != sorted(schema.model_fields):
+    cleaned = data.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    non_empty = [line for line in cleaned.split("\n") if line.strip()]
+    if not non_empty:
+        raise ValueError("CSV contains no records.")
+    reader = csv.DictReader(StringIO("\n".join(non_empty)), strict=True)
+    raw_fields = [f.strip() for f in (reader.fieldnames or [])]
+    if sorted(raw_fields) != sorted(schema.model_fields):
         raise ValueError("Required CSV columns are " + ", ".join(schema.model_fields))
+    reader.fieldnames = raw_fields
     rows = {}
     try:
         for record in reader:
-            item = schema.model_validate(record)
+            if None in record:
+                raise ValueError(f"Invalid CSV row {reader.line_num}: unexpected extra columns.")
+            normalized = {k: (v.strip() if isinstance(v, str) else v) for k, v in record.items()}
+            if all(v == "" for v in normalized.values()):
+                continue
+            item = schema.model_validate(normalized)
             if item.account in rows or len(rows)>=2000:
                 raise ValueError("Use unique account references and at most 2,000 rows.")
             rows[item.account] = item.model_dump()

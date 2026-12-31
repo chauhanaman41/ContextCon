@@ -95,3 +95,51 @@ def test_preferences_and_claim_truth():
     for claim in generate_claim_truth(101):
         if not claim["is_factually_true"]:
             assert claim["true_uplift_delta"]==0
+
+
+def test_csv_handles_crlf_bom_and_whitespace():
+    messy = "\ufeff account , stage , preferred , contacts , consent , ticket , owner \r\n AC101 , activation , email , 0 , yes , none , direct \r\n\r\n   \r\n"
+    parsed = parse_rows(messy, Contact)
+    assert list(parsed.keys()) == ["AC101"]
+    assert parsed["AC101"]["stage"] == "activation"
+
+
+def test_friendly_workspace_error_and_passage_norm():
+    import psycopg
+    from src.services.workspace import _friendly_workspace_error, _norm_passage
+    assert "allowlist" in _friendly_workspace_error(psycopg.OperationalError("server closed the connection unexpectedly")).lower()
+    assert "setup_workspace" in _friendly_workspace_error(psycopg.errors.UndefinedTable("missing")).lower()
+    assert _norm_passage("  “Never  invent\r\ndiscounts.”  ") == '"Never invent discounts."'
+
+
+def test_workspace_status_and_docs_endpoints():
+    from fastapi.testclient import TestClient
+    from src.api.main import create_app
+    from src.config import Settings
+
+    cfg = Settings.from_env(
+        env_file=Path("__nonexistent_test_env__"),
+        environ={
+            "QH_MODE": "meko_cloud",
+            "MEKO_API_URL": "https://mcp.mekodata.ai/mcp",
+            "MEKO_OWNER_API_KEY": "owner-test-key-0001",
+            "MEKO_AGENTS_API_KEY": "agent-test-key-0002",
+            "MEKO_BRAND_DATAPACK_ID": "11111111-1111-1111-1111-111111111111",
+            "MEKO_RAW_DATAPACK_ID": "22222222-2222-2222-2222-222222222222",
+            "MEKO_OPS_DATAPACK_ID": "33333333-3333-3333-3333-333333333333",
+            "HOLDOUT_HMAC_SECRET": "h" * 32,
+            "QH_OPERATOR_TOKEN": "operator-test-token-1234",
+            "QH_OWNER_SUBJECT": "op_alice",
+            "QH_WORKSPACE_ROLES": "lifecycle,operations",
+        },
+    )
+    client = TestClient(create_app(cfg))
+    auth = {"Authorization": f"Bearer {cfg.qh_operator_token}"}
+    assert client.get("/api/v1/workspace/status").status_code == 401
+    st = client.get("/api/v1/workspace/status", headers=auth)
+    assert st.status_code == 200
+    body = st.json()
+    assert body["granted_roles"] == ["lifecycle", "operations"]
+    assert body["amp_reachable"] is False
+    assert body["amp_error"]
+    assert client.get("/api/v1/docs/workspace").status_code == 200

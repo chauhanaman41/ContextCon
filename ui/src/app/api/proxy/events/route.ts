@@ -4,10 +4,22 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const API_BASE = process.env.QH_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
+
+function isAllowedHost(hostHeader: string | null, configured: URL): boolean {
+  if (!hostHeader) return false;
+  if (hostHeader === configured.host) return true;
+  if (!LOOPBACK.has(configured.hostname)) return false;
+  const idx = hostHeader.lastIndexOf(":");
+  const reqHost = idx > -1 ? hostHeader.slice(0, idx) : hostHeader;
+  const reqPort = idx > -1 ? hostHeader.slice(idx + 1) : configured.protocol === "https:" ? "443" : "80";
+  const cfgPort = configured.port || (configured.protocol === "https:" ? "443" : "80");
+  return LOOPBACK.has(reqHost) && reqPort === cfgPort;
+}
 
 export async function GET(request: NextRequest) {
   const origin = new URL(process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000");
-  if (request.headers.get("host") !== origin.host) return new Response(null, {status:403});
+  if (!isAllowedHost(request.headers.get("host"), origin)) return new Response(null, {status:403});
   const token = process.env.QH_OPERATOR_TOKEN;
   if (!token) {
     return new Response(
@@ -18,7 +30,7 @@ export async function GET(request: NextRequest) {
   const runId = request.nextUrl.searchParams.get("run_id") || "";
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${token}`);
-  headers.set("Origin", process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000");
+  headers.set("Origin", origin.origin);
   const lastEventId = request.headers.get("last-event-id");
   if (lastEventId) headers.set("Last-Event-ID", lastEventId);
 

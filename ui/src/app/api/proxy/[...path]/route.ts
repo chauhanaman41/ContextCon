@@ -6,6 +6,35 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const API_BASE = process.env.QH_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+const LOOPBACK = new Set(["localhost", "127.0.0.1"]);
+
+function isAllowedHost(hostHeader: string | null, configured: URL): boolean {
+  if (!hostHeader) return false;
+  if (hostHeader === configured.host) return true;
+  if (!LOOPBACK.has(configured.hostname)) return false;
+  const idx = hostHeader.lastIndexOf(":");
+  const reqHost = idx > -1 ? hostHeader.slice(0, idx) : hostHeader;
+  const reqPort = idx > -1 ? hostHeader.slice(idx + 1) : configured.protocol === "https:" ? "443" : "80";
+  const cfgPort = configured.port || (configured.protocol === "https:" ? "443" : "80");
+  return LOOPBACK.has(reqHost) && reqPort === cfgPort;
+}
+
+function isAllowedOrigin(originHeader: string | null, configured: URL): boolean {
+  if (!originHeader) return false;
+  if (originHeader === configured.origin) return true;
+  try {
+    const parsed = new URL(originHeader);
+    return (
+      parsed.protocol === configured.protocol &&
+      LOOPBACK.has(configured.hostname) &&
+      LOOPBACK.has(parsed.hostname) &&
+      (parsed.port || (parsed.protocol === "https:" ? "443" : "80")) ===
+        (configured.port || (configured.protocol === "https:" ? "443" : "80"))
+    );
+  } catch {
+    return false;
+  }
+}
 
 // A real multi-agent plan can outlast fetch's response-header deadline.
 // Keep a bounded wait and never automatically replay a mutation.
@@ -36,9 +65,12 @@ async function proxyRequest(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> }
 ) {
-  const origin = process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000";
-  if (request.headers.get("host") !== new URL(origin).host ||
-      (request.method === "POST" && request.headers.get("origin") !== origin)) {
+  const originStr = process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000";
+  const configured = new URL(originStr);
+  if (
+    !isAllowedHost(request.headers.get("host"), configured) ||
+    (request.method === "POST" && !isAllowedOrigin(request.headers.get("origin"), configured))
+  ) {
     return NextResponse.json({detail:"Untrusted dashboard origin"}, {status:403});
   }
   const token = process.env.QH_OPERATOR_TOKEN;
@@ -53,7 +85,7 @@ async function proxyRequest(
 
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${token}`);
-  headers.set("Origin", process.env.QH_ALLOWED_ORIGIN || "http://localhost:3000");
+  headers.set("Origin", configured.origin);
 
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
@@ -85,7 +117,7 @@ async function proxyRequest(
     });
   } catch {
     return NextResponse.json(
-      { detail: "FastAPI backend at 127.0.0.1:8000 is unreachable" },
+      { detail: "FastAPI backend at 127.0.0.1:8000 is unreachable. Start the backend server and retry." },
       { status: 503 }
     );
   }

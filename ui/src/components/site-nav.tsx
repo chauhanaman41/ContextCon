@@ -19,8 +19,11 @@ export function SiteNav(){
  return <header className="mast"><div className="wrap">
  <Wordmark/>
  <nav className={open?"shown":""} onClick={()=>setOpen(false)}>
- <Link href="/#flow">How it works</Link><Link href="/#teams">Teams</Link>
- <Link href="/#results">Results</Link><Link href="/docs">Field guide</Link>
+ <Link href="/#flow">How it works</Link>
+ <Link href="/#teams">Teams</Link>
+ <Link href="/evidence" aria-current={path==="/evidence"?"page":undefined}>Results</Link>
+ <Link href="/lab" aria-current={path==="/lab"?"page":undefined}>Lab</Link>
+ <Link href="/docs" aria-current={path==="/docs"?"page":undefined}>Field guide</Link>
  </nav>
  <Link className="pill" href="/tool">Open workspace <ArrowUpRight size={16}/></Link>
  <button className="toggle" aria-label="Toggle navigation" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?<X/>:<Menu/>}</button>

@@ -35,6 +35,7 @@ from src.simulation import parse_customer_csv
 _REQUIRED_CHECKS = tuple(f"SPK-{i:02d}" for i in range(1, 11))
 
 ALLOWED_DOCS: dict[str, Path] = {
+    "workspace": REPO_ROOT / "docs" / "WORKSPACE.md",
     "readme": REPO_ROOT / "README.md",
     "agents": REPO_ROOT / "AGENTS.md",
     "meko": REPO_ROOT / "docs" / "MEKO.md",
@@ -43,6 +44,7 @@ ALLOWED_DOCS: dict[str, Path] = {
     "tdd": REPO_ROOT / "docs" / "TDD.md",
     "decisions": REPO_ROOT / "docs" / "DECISIONS.md",
     "demo": REPO_ROOT / "docs" / "DEMO.md",
+    "build_audit": REPO_ROOT / "docs" / "BUILD_AUDIT.md",
 }
 
 

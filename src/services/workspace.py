@@ -4,9 +4,16 @@ from collections import Counter
 from datetime import datetime,timezone,timedelta
 import json
 import hmac
+import re
 from fastapi import HTTPException
+import psycopg
 from psycopg.types.json import Jsonb
-from src.adapters.meko.adapter import ApprovedKnowledgeFilter
+from src.adapters.meko.adapter import (
+    ApprovedKnowledgeFilter,
+    MekoAccessDeniedError,
+    MekoQuotaExceededError,
+    MekoUnavailableError,
+)
 from src.agents.workflows import load_prompt_version
 from src.domain.canonical import sha256_canonical
 from src.domain.workspace import (COPY, RIGHTS, FIELDS, Contact, Result, Command, Role, guard,
@@ -18,6 +25,44 @@ from src.services.recovery import PendingWrite
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def _norm_passage(text: str) -> str:
+    """Normalize invisible copy-paste differences (CRLF, smart quotes, whitespace runs)."""
+    out = (
+        text.replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u00a0", " ")
+    )
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _friendly_workspace_error(exc: Exception) -> str:
+    """Return an actionable, secret-free diagnostic message for workspace dependency errors."""
+    if isinstance(exc, psycopg.errors.UndefinedTable):
+        return "AMP workspace tables are missing. Run: uv run python -m scripts.setup_workspace --confirm-live"
+    if isinstance(exc, psycopg.OperationalError):
+        msg = str(exc).lower()
+        if "closed" in msg or "timeout" in msg or "connection failed" in msg or "refused" in msg:
+            return (
+                "AMP database closed the connection or timed out before TLS. "
+                "Your current public IP may not be in the AMP writer ingress_external allowlist, "
+                "or the database may be paused."
+            )
+        return "Unable to authenticate or connect to AMP PostgreSQL. Verify DSNs and TLS CA certificate."
+    if isinstance(exc, MekoAccessDeniedError):
+        return "A specialist Meko credential was denied access. Verify brand/ops/raw grants with scripts/check_agent_access.py."
+    if isinstance(exc, MekoQuotaExceededError):
+        return "Meko quota or rate limit exceeded. Wait briefly and retry."
+    if isinstance(exc, MekoUnavailableError):
+        return "Meko Cloud MCP is temporarily unavailable. Please retry in a moment."
+    if isinstance(exc, RuntimeError) and "agent credential" in str(exc).lower():
+        return "Specialist agent keys are missing or reused. Check MEKO_*_KEY entries in .env."
+    return f"Workspace dependency unavailable ({type(exc).__name__}). Run scripts/setup_workspace.py --confirm-live to inspect."
 
 
 class Team:
@@ -72,14 +117,19 @@ class Team:
         rows = {k:state["contacts"][k] for k in state["current"] if guard(state["contacts"][k],policy)=="Eligible"}
         require(rows,"No eligible accounts.")
         await self.start()
-        passage = policy["passage"]
+        passage = policy["passage"].strip()
         hits = await self.reader("research").search_knowledge(datapack="brand",query=passage,
                                                               policy=ApprovedKnowledgeFilter())
         snippets = [str(h.get("chunk_text") or h.get("text") or h.get("content") or "") for h in hits]
-        match = next((x for x in snippets if passage in x),None)
-        require(match,"Brand passage was not found verbatim in Meko. Check indexing and spelling.")
+        norm_target = _norm_passage(passage)
+        match = next(
+            (x for x in snippets if passage in x or (norm_target and norm_target in _norm_passage(x))),
+            None,
+        )
+        require(match,"Brand passage was not found verbatim in Meko. Check indexing and exact wording (e.g. 'Never invent discounts or SLA numbers.').")
+        excerpt = passage if passage in match else norm_target
         segments = dict(Counter(c["stage"] for c in rows.values()))
-        brief = {"brand":match[match.index(passage):match.index(passage)+len(passage)],"segments":segments}
+        brief = {"brand":excerpt,"segments":segments}
         brief["objective"] = await self.choose("research",brief,["adoption","retention","expansion","service recovery"])
         brief["priority"] = await self.choose("segmentation",brief,sorted(segments))
         reach = dict(Counter(c["preferred"] for c in rows.values()))
@@ -153,9 +203,15 @@ def apply(state,cmd,team,seal):
         require(len(contacts)<=2000,"Workspace limit is 2,000 account references.")
         invalidate(state)
     elif action=="policy":
-        require(cmd.policy and all(0<len(w.strip())<=60 for w in cmd.policy.blocked),"Check policy inputs.")
-        require(len(set(cmd.policy.channels))==len(cmd.policy.channels),"Duplicate channel.")
-        state["policy"]=cmd.policy.model_dump()
+        require(cmd.policy is not None,"Check policy inputs.")
+        cleaned_policy = cmd.policy.model_copy(update={
+            "passage": cmd.policy.passage.strip(),
+            "blocked": [w.strip() for w in cmd.policy.blocked if w.strip()],
+        })
+        require(len(cleaned_policy.passage)>=8,"Approved brand passage must be at least 8 characters.")
+        require(all(0<len(w)<=60 for w in cleaned_policy.blocked),"Each blocked phrase must be 1 to 60 characters.")
+        require(len(set(cleaned_policy.channels))==len(cleaned_policy.channels),"Duplicate channel.")
+        state["policy"]=cleaned_policy.model_dump()
         invalidate(state)
     elif action in ("hold","resolve","protect","release","optout","delete"):
         require(key in contacts,"Unknown account.")
@@ -236,6 +292,11 @@ def install(app,cfg,db,operator,idem,test_id=None):
     if test_id:
         tenant += ":integration:" + test_id
     def execute(actor,role,cmd=None,key=None):
+        if not cfg.workspace_roles:
+            raise HTTPException(
+                403,
+                "No workspace roles are granted. Set QH_WORKSPACE_ROLES (e.g. lifecycle,operations,support,sales,privacy) in .env and restart the backend.",
+            )
         if role not in cfg.workspace_roles or cmd and cmd.action not in RIGHTS[role]:
             raise HTTPException(403,"This operator has no grant for that workspace action.")
         if not cfg.holdout_hmac_secret or not tenant:
@@ -303,7 +364,64 @@ def install(app,cfg,db,operator,idem,test_id=None):
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(503,"Check AMP workspace setup, agent credentials and Meko availability.") from exc
+            raise HTTPException(503,_friendly_workspace_error(exc)) from exc
+
+    @app.get("/api/v1/workspace/status")
+    def workspace_status(actor: str=Depends(operator)):
+        specialists = ("research","segmentation","copy","channel","analytics")
+        keys_ready = all(
+            bool(cfg.agent_keys.get(k))
+            and cfg.agent_keys.get(k) not in (cfg.meko_owner_api_key, cfg.meko_agents_api_key)
+            for k in specialists
+        )
+        status_info = {
+            "operator": actor,
+            "granted_roles": sorted(cfg.workspace_roles),
+            "specialist_keys_configured": keys_ready,
+            "amp_reachable": False,
+            "amp_error": None,
+            "has_policy": False,
+            "snapshot_fresh": False,
+            "account_count": 0,
+            "eligible_count": 0,
+            "plan_status": "unplanned",
+            "revision": 0,
+        }
+        if not cfg.holdout_hmac_secret or not tenant:
+            status_info["amp_error"] = "Workspace configuration is incomplete."
+            return status_info
+        try:
+            with db.connection("app_rw", connect_timeout=5) as c:
+                rec = c.execute(
+                    "SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s",
+                    (tenant,),
+                ).fetchone()
+            status_info["amp_reachable"] = True
+            if rec:
+                st = rec["state"] or {}
+                policy = st.get("policy")
+                contacts = st.get("contacts") or {}
+                current = set(st.get("current") or [])
+                fresh = bool(
+                    st.get("snapshot")
+                    and datetime.fromisoformat(st["snapshot"]) > datetime.now(timezone.utc) - timedelta(hours=24)
+                )
+                eligible = (
+                    sum(1 for k in current if k in contacts and guard(contacts[k], policy) == "Eligible")
+                    if policy and fresh
+                    else 0
+                )
+                status_info.update({
+                    "revision": rec["revision"],
+                    "has_policy": bool(policy),
+                    "snapshot_fresh": fresh,
+                    "account_count": len(contacts),
+                    "eligible_count": eligible,
+                    "plan_status": st.get("status", "unplanned"),
+                })
+        except Exception as exc:
+            status_info["amp_error"] = _friendly_workspace_error(exc)
+        return status_info
 
     @app.get("/api/v1/workspace")
     def workspace(role: Role,actor: str=Depends(operator)):

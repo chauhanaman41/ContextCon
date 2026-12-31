@@ -231,7 +231,12 @@ export function ToolConsole() {
         body:JSON.stringify(payload)
       } : {cache:"no-store"});
       const result = await res.json();
-      if (!res.ok) throw new Error(JSON.stringify(result.detail ?? result));
+      if (!res.ok) {
+        const msg = typeof result.detail === "string"
+          ? result.detail
+          : (result.detail?.message || JSON.stringify(result.detail ?? result));
+        throw new Error(msg);
+      }
       if (path.endsWith("/history")) setHistory(JSON.stringify(result,null,2));
       if (path === "runs") { setHistory(""); setOutcome(""); setRunId(result.run_id); setBids([]); setLesson(null); setComparison(null); }
       if (path.endsWith("/dispatch")) setOutcome(
@@ -402,8 +407,8 @@ export function ToolConsole() {
         {history && <pre className="max-h-96 overflow-auto rounded border p-3 text-xs">{history}</pre>}
       </div>}
       {outcome && <p className="text-sm" role="status">{outcome}</p>}
-      <Tabs defaultValue="arbitration" className="w-full">
-        <TabsList className="w-full justify-start">
+      <Tabs defaultValue="arbitration" className="w-full min-w-0">
+        <TabsList className="flex w-full flex-wrap justify-start gap-1">
           <TabsTrigger value="arbitration">1. Arbitration Board</TabsTrigger>
           <TabsTrigger value="attention">2. Attention Ring</TabsTrigger>
           <TabsTrigger value="gate">3. Human Gate &amp; Analyst</TabsTrigger>
