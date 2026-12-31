@@ -16,6 +16,8 @@ The browser suite passed again after the desktop client release. Both temporary 
 
 Clerk's follow-up discovery check advised removing offline_access from resource guidance. The final adjustment advertises openid and leaves offline_access to the client. The bridge requests it to refresh during a running session. Clients reconnect on restart. Development authentication and possible hosting cold starts remain operational limitations.
 
+Render confirmed 520bc66 live. The final Clerk check passed all eight applicable static checks, including scopes, discovery and audience. Dynamic registration was inapplicable. Clerk did not perform runtime checks. The independent live test repeated authorization, initialization, automatic refresh and tool listing successfully on this release and deleted its test user.
+
 ## Historical hosted workspace release
 
 [Quiet Hours](https://quiet-hours-self.vercel.app) runs on Vercel. The [Streamable HTTP MCP endpoint](https://quiet-hours-api.onrender.com/mcp) runs on Render. Use the [client setup guide](QUIET_AI.md) for authentication. A browser visit without credentials should return 401.
