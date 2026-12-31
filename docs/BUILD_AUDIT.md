@@ -1,6 +1,22 @@
 # Quiet Hours implementation and live integration audit
 
-## Hosted workspace release
+## OAuth release
+
+The hosted app uses Clerk development credentials. The owner chose to keep the shared Vercel address without a custom domain. [Clerk's Vercel deployment guide](https://clerk.com/docs/guides/development/deployment/vercel) requires DNS control of an owned domain for production keys. No production instance was created. Use synthetic data only.
+
+- **d0957ac** registered the Render MCP URL with the development instance and deployed the protected resource metadata and OAuth token checks. The API verifies signed access tokens against Clerk's issuer and the exact MCP audience. Browser sessions use the separate REST authentication path. The private ASGI request scope passes a verified principal into the same workspace access checks.
+- **Signed-out redirects** returned 307 for both /tool and /invite/synthetic-check, retaining the requested destination. The live desktop and mobile browser suite passed all eight public routes, sign-in and invite redirects, interactive controls and the intentional 404 for unknown URLs.
+- **Campaigns** reached revision 15 on d0957ac, with all five work areas exercised. The two 83-account drafts and 81 activation decisions matched expectations for the controlled synthetic results. This verifies learning reuse, without establishing conversion lift.
+- **25c831e** added a public desktop client with a loopback callback, state validation, S256 PKCE, in-memory refresh and one retry on HTTP 401. [Connection and test guide](QUIET_AI.md). The test advances the client clock after initialization, then obtains a new access token from the real Clerk token endpoint before listing tools. This does not measure a full token lifetime. A cold endpoint initially timed out during Clerk discovery. A subsequent check passed the required metadata checks and recommended scope guidance, which was added.
+- **Local verification** passed 124 Python tests including OAuth versus session token separation and denial of wrong or additional audiences. One Starlette TestClient deprecation warning remains.
+
+### OAuth integration results
+
+The browser suite passed again after the desktop client release. Both temporary Clerk identities completed separate grants and automatic token refresh. The restricted member was denied access to the privacy audience. Owner checks covered the seven hosted tools, including AC103 support-only fields, a grounded Quiet AI response, an asynchronous draft, polling and a nonempty decision trace. All five workspace views, policy, import, reload, Quiet AI expansion, invite acceptance, deep-link restriction and switching passed. The test runner removed both temporary identities. Synthetic state remains in Meko and AMP.
+
+Clerk's follow-up discovery check advised removing offline_access from resource guidance. The final adjustment advertises openid and leaves offline_access to the client. The bridge requests it to refresh during a running session. Clients reconnect on restart. Development authentication and possible hosting cold starts remain operational limitations.
+
+## Historical hosted workspace release
 
 [Quiet Hours](https://quiet-hours-self.vercel.app) runs on Vercel. The [Streamable HTTP MCP endpoint](https://quiet-hours-api.onrender.com/mcp) runs on Render. Use the [client setup guide](QUIET_AI.md) for authentication. A browser visit without credentials should return 401.
 
@@ -28,7 +44,7 @@ To reproduce from ui, run `node scripts/check-redesign.mjs --hosted`, then `node
 
 ### Scope
 
-Tests use synthetic data only. Temporary Clerk users are deleted by the test runner. Synthetic records and traces remain in AMP and Meko. Hosted clients need a current Clerk session JWT and a refresh mechanism. Interactive OAuth discovery is unavailable. Approval, export, deletion, policy changes and member administration remain outside the seven MCP tools. Production Clerk credentials, real customer delivery, exhaustive load testing and independent security certification are outside this verification.
+Tests use synthetic data only. Temporary Clerk users are deleted by the test runner. Synthetic records and traces remain in AMP and Meko. This earlier build used session JWTs. The OAuth release above supersedes that flow. Approval, export, deletion, policy changes and member administration remain outside the seven MCP tools. Production Clerk credentials, real customer delivery, exhaustive load testing and independent security certification are outside this verification.
 
 ## Quiet AI and application MCP verification
 

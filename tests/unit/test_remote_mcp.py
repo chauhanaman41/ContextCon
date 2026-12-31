@@ -25,7 +25,11 @@ def test_remote_mcp(monkeypatch):
     monkeypatch.setattr(qm, "request", lambda path: {"workspace": qm.session.get()[1]})
     body = dict(jsonrpc="2.0", id=1, method="tools/list", params={})
     with TestClient(app) as client:
-        assert client.post("/mcp").status_code == 401
+        response = client.post("/mcp")
+        assert response.status_code == 401
+        challenge = response.headers["www-authenticate"]
+        assert qm.DISCOVERY in challenge and 'scope="openid"' in challenge
+        assert "offline_access" not in challenge
         headers = {"Authorization": "Bearer invalid", "Accept": "application/json, text/event-stream"}
         assert client.post("/mcp", headers=headers).status_code == 401
         headers["Authorization"] = "Bearer test-session"
