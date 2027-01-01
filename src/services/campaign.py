@@ -49,10 +49,10 @@ class Campaign:
         reader.set_conversation_id(conversation)
         return reader
 
-    async def verify(self):
+    async def verify(self, *, conversation_id=None):
         cfg = self.cfg
         # Use raw transport so read-only manifest checks do not require a journal scope.
-        verifier = OwnerMekoAdapter(self.journal.transport, cfg, quota=self.owner.quota)
+        verifier = OwnerMekoAdapter(self.journal.transport, cfg, quota=self.owner.quota, conversation_id=conversation_id)
         raw = await verifier.artifact_get_bytes(datapack="ops", remote_key=cfg.meko_manifest_key or cfg.meko_deployment_sha256)
         if sha256_hex(raw) != cfg.meko_deployment_sha256:
             raise RuntimeError("Manifest integrity failure")

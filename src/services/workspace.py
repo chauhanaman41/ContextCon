@@ -108,17 +108,23 @@ class Team:
         self.scope = operation
         self.traces = []
 
-    async def start(self):
-        await self.service.verify()
+    async def start(self, *, quiet=False):
+        # Quiet verifies in the same conversation, before publishing any context.
+        if not quiet:
+            await self.service.verify()
         self.conv = await self.owner.conversation_create(title=self.scope,metadata={"kind":"crm"})
         self.owner.set_conversation_id(self.conv)
 
     def reader(self, agent):
         return self.service.reader_for(agent,self.conv,required=True)
 
-    async def exchange(self, agent, name, data):
+    async def exchange(self, agent, name, data, *, control=None):
         reader = self.reader(agent)
         async def upload():
+            if name == "quiet":
+                await self.service.verify(conversation_id=self.conv)
+                if control:
+                    control.check()
             return await self.owner.artifact_put_json(datapack="ops",filename=name+".json",payload=data)
 
         async def fetch(receipt):
@@ -127,7 +133,7 @@ class Team:
                 remote_key=receipt.remote_content_hash,expected_local_sha256=digest,authorized_trace_hashes={digest})
 
         if name == "quiet":
-            # Establish the restricted connection while the owner publishes the turn.
+            # Establish the restricted connection during verification and publication.
             async with asyncio.TaskGroup() as group:
                 upload_task = group.create_task(upload())
                 async with reader.reuse_session():
@@ -145,7 +151,7 @@ class Team:
 
     async def choose(self,agent,context,options,*,writer=False,emit=None,control=None):
         prompt,digest = load_prompt_version("compose" if writer else agent, "v2" if agent=="quiet" else "v1")
-        payload,ref = await self.exchange("analytics" if agent=="quiet" else agent,agent,{"prompt":prompt,"context":context,"options":options})
+        payload,ref = await self.exchange("analytics" if agent=="quiet" else agent,agent,{"prompt":prompt,"context":context,"options":options},control=control)
         def validate(answer):
             if not isinstance(answer,dict) or answer.get("choice") not in options:
                 raise ValueError("Choose exactly one supplied option")

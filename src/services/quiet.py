@@ -307,7 +307,7 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
                     with journal.reuse_writer(c):
                         if control:
                             control.check()
-                        await team.start()
+                        await team.start(quiet=True)
                         if control:
                             control.check()
                         return await team.choose("quiet",payload,options,emit=emit,control=control)

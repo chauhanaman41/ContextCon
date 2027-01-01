@@ -88,3 +88,29 @@ async def test_campaign_choices_are_constrained_on_repair():
     for request in requests:
         schema=request["response_format"]["json_schema"]["schema"]
         assert schema["properties"]["choice"]["enum"]==["adoption"]
+
+
+@pytest.mark.asyncio
+async def test_quiet_verifies_turn_before_upload():
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, Mock
+    from src.services.workspace import Team
+    team=object.__new__(Team)
+    team.owner=AsyncMock()
+    team.owner.conversation_create.return_value="turn"
+    team.owner.set_conversation_id=Mock()
+    team.scope="quiet-test"
+    team.service=AsyncMock()
+    team.service.verify.side_effect=RuntimeError("Stale deployment")
+    reader=Mock()
+    @asynccontextmanager
+    async def session():
+        yield
+    reader.reuse_session=session
+    team.reader=Mock(return_value=reader)
+    await team.start(quiet=True)
+    with pytest.raises(ExceptionGroup) as failure:
+        await team.exchange("analytics","quiet",{})
+    assert str(failure.value.exceptions[0])=="Stale deployment"
+    team.service.verify.assert_awaited_once_with(conversation_id="turn")
+    team.owner.artifact_put_json.assert_not_awaited()
