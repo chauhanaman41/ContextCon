@@ -148,7 +148,9 @@ async function campaign(page) {
       while(["queued","running"].includes(data.status)){
         assert(Date.now()<deadline,"job timeout");
         await new Promise(resolve=>setTimeout(resolve,5000));
-        const poll=await page.request.get("/api/proxy/workspace/jobs/"+data.job_id);
+        const poll=await page.request.get("/api/proxy/workspace/jobs/"+data.job_id,{timeout:60000})
+          .catch(error=>{if(error.name!=="TimeoutError")throw error;});
+        if(!poll || [502,503,504].includes(poll.status()))continue;
         assert.equal(poll.status(),200,"poll "+poll.status());
         data=await poll.json();
       }

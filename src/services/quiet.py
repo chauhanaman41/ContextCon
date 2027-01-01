@@ -197,13 +197,19 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
         return {"turns":public}
 
     active = {}
+    recent = {}
+
+    def expire(identity, turn):
+        if recent.get(identity) is turn:
+            recent.pop(identity)
+
 
     @app.post("/api/v1/workspace/quiet/cancel")
     async def cancel(role:Role,workspace_id:str|None=None,actor=Depends(principal_dep),key:str=Depends(idem)):
         # The stop request may reach Render before the original Vercel invocation.
         identity=(actor.user_id,workspace_id,role,key)
         for _ in range(20):
-            turn=active.get(identity)
+            turn=active.get(identity) or recent.get(identity)
             if turn:
                 state=turn.stop()
                 if state=="interrupted" and not await asyncio.to_thread(turn.closed.wait,5):
@@ -254,6 +260,9 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
             finally:
                 control.stop()
                 active.pop(identity,None)
+                # A browser disconnect can beat the authenticated confirmation.
+                recent[identity]=control
+                loop.call_later(30,expire,identity,control)
         return StreamingResponse(events(),media_type="application/x-ndjson",
             headers={"Cache-Control":"private, no-store, no-transform","X-Accel-Buffering":"no"})
 

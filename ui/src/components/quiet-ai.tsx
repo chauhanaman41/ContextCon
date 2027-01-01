@@ -1,5 +1,6 @@
 "use client";
 
+import {useAuth} from "@clerk/nextjs";
 import {useEffect,useRef,useState} from "react";
 import {ArrowUp,Expand,Minimize2,Sparkles,X,Copy,Check,Square} from "lucide-react";
 
@@ -8,7 +9,16 @@ type Turn={account?:string;guidance?:string;table?:Record<string,unknown>[];summ
 type Props={role:string;query:string;rows:{account:string;[k:string]:string}[];revision:number;locked:boolean;
   review:(action:string,account:string)=>void};
 
-export function QuietAI({role,query,rows,revision,locked,review}:Props){
+export function QuietAI(props:Props){
+  return process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?<SignedChat {...props}/>:<Chat {...props}/>;
+}
+
+function SignedChat(props:Props){
+  const {getToken}=useAuth();
+  return <Chat {...props} getToken={getToken}/>;
+}
+
+function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?:()=>Promise<string|null>}){
   const box=useRef<HTMLDialogElement>(null);
   const end=useRef<HTMLDivElement>(null);
   const [open,show]=useState(false),[wide,expand]=useState(false);
@@ -22,12 +32,14 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
     return ()=>clearInterval(timer);
   },[busy]);
   const [phase,progress]=useState("Connecting"),[draft,write]=useState(""),[facts,preview]=useState("");
-  const request=useRef<{controller:AbortController;key:string}|null>(null);
+  const request=useRef<{controller:AbortController;key:string;confirmation?:Promise<void>}|null>(null);
   const [stopping,stopState]=useState(false),[notice,announce]=useState("");
   const cancelUrl="/api/proxy/workspace/quiet/cancel"+query+(query?"&":"?")+"role="+encodeURIComponent(role);
-  async function stop(unmount=false){
+  function stop(unmount=false){
     const current=request.current;
-    if(!current)return;
+    if(!current||current.confirmation)return;
+    current.controller.abort();
+    current.confirmation=(async()=>{
     if(!unmount)stopState(true);
     try{
       const r=await fetch(cancelUrl,{method:"POST",headers:{"Idempotency-Key":current.key},keepalive:true});
@@ -46,6 +58,7 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
         if(!unmount)fail("Disconnected. The server could not confirm cancellation.");
       }
     }finally{if(!unmount&&request.current===current)stopState(false)}
+    })();
   }
   const [pending,ask]=useState(""),[copied,mark]=useState(-1);
   const editor=useRef<HTMLTextAreaElement>(null);
@@ -68,7 +81,8 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
     if(target!==account)pick(target);
     const controller=new AbortController();
     const key=crypto.randomUUID();
-    request.current={controller,key};announce("");stopState(false);
+    const turn:NonNullable<typeof request.current>={controller,key};
+    request.current=turn;announce("");stopState(false);
     performance.clearMarks("quiet-start");
     performance.clearMarks("quiet-facts");
     performance.clearMarks("quiet-delta");
@@ -77,7 +91,13 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
     progress("Connecting");preview("");write("");
     wait(true);ask(question);fail("");edit("");
     try{
-      const r=await fetch(endpoint,{signal:controller.signal,method:"POST",headers:{Accept:"application/x-ndjson","Content-Type":"application/json","Idempotency-Key":key},
+      // Connect the hosted stream directly so Stop closes the Render connection immediately.
+      // Only use the signed-in user's short-lived Clerk session on the production origin.
+      const token=window.location.origin==="https://quiet-hours-self.vercel.app"
+        ? await getToken?.() : null;
+      const streamUrl=token?"https://quiet-hours-api.onrender.com/api/v1/workspace/quiet"+query:endpoint;
+      const r=await fetch(streamUrl,{signal:controller.signal,method:"POST",redirect:"error",headers:{
+        ...(token?{Authorization:"Bearer "+token}:{}),Accept:"application/x-ndjson","Content-Type":"application/json","Idempotency-Key":key},
         body:JSON.stringify({role,account:target,question})});
       if(!r.ok){
         const error=await r.json();
@@ -113,7 +133,7 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
       if(d.account)pick(d.account);
       set(t=>[...t,{...d,summary:question}]);
     }catch(e){if(!controller.signal.aborted)fail(e instanceof Error?e.message:"Unable to connect.");edit(question)}
-    finally{preview("");write("");wait(false);ask("");request.current=null;requestAnimationFrame(()=>editor.current?.focus())}
+    finally{await turn.confirmation;preview("");write("");wait(false);ask("");request.current=null;requestAnimationFrame(()=>editor.current?.focus())}
   }
   const selected=rows.find(row=>row.account===account);
   const accounts=rows.map(row=>row.account);
