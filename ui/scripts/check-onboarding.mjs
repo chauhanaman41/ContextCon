@@ -39,7 +39,7 @@ async function remoteChecks(page, member=false) {
   await setupClerkTestingToken({page:popup});
   let clock=Date.now();
   const send=await authorize(async url=>{
-    await popup.goto(url,{waitUntil:"domcontentloaded"});
+    await popup.goto(url,{waitUntil:"domcontentloaded",timeout:90000});
     let login=false;
     for(let i=0;i<60;i++){
       if(!login && new URL(popup.url()).hostname==="on-sponge-1392.accounts.dev" && await popup.locator("input[name=identifier]").isVisible()){
@@ -47,7 +47,7 @@ async function remoteChecks(page, member=false) {
         const emailAddress=await page.evaluate(()=>window.Clerk.user.primaryEmailAddress.emailAddress);
         await clerk.signIn({page:popup,emailAddress});
         console.log("Signed into consent portal");
-        await popup.goto(url,{waitUntil:"domcontentloaded"});
+        await popup.goto(url,{waitUntil:"domcontentloaded",timeout:90000});
       }
       if(popup.url().startsWith("http://127.0.0.1:43871/"))return;
       const allow=popup.getByRole("button",{name:/^Allow( access)?$|^Authorize$|^Accept$/i}).first();

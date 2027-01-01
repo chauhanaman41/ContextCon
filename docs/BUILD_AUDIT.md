@@ -1,6 +1,58 @@
 # Quiet Hours implementation and live integration audit
 
-## Deployed streaming workspace · cfe068d
+## Quiet AI cancellation and latency · a013487
+
+[Hosted workspace](https://quiet-hours-self.vercel.app/tool) · [Release diff](https://github.com/chauhanaman41/ContextCon/compare/b907087...a013487)
+
+### What Stop does
+
+- The production browser connects directly to Render for the streaming POST with the signed-in user's short-lived Clerk session. Development and operator access retain the server proxy. No operator or Meko key is sent to the browser.
+- Stop aborts the browser stream immediately. An authenticated confirmation request targets the same user, workspace selection, role and idempotency key. Render retains the outcome for 30 seconds to handle disconnects that arrive before confirmation.
+- During setup the turn cannot enter inference after cancellation. During inference the worker cancels the task including its HTTP stream, retries and repair. Confirmation waits for task cleanup. AMP records an interrupted inference as terminal with usage unknown. A verified answer that finished before Stop may still save. Closing the panel alone keeps a turn running.
+- Token billing is outside the app's control. Cancellation cannot retract tokens already processed or confirm the provider's final bill. The active-turn registry is process-local. Multiple replicas would require shared cancellation routing for the explicit confirmation path.
+
+### Performance and validation
+
+One AMP connection now serves each turn with independent journal commits. The owner checks the pinned manifest in the turn's Meko conversation while the restricted agent establishes its session. No cross-user cache is used. The final role and revision checks still run.
+
+Chrome timings in milliseconds from submission. Facts are authorized workspace data. First text measures the first model fragment. Completion includes verification and saving.
+
+| Build and question | Facts | First text | Chunks | Completion |
+| --- | ---: | ---: | ---: | ---: |
+| cfe068d · explain | 546 | 4,372 | 3 | 5,744 |
+| cfe068d · history | 1,293 | 5,160 | 2 | 6,378 |
+| 1ed9a16 · explain | 379 | 6,627 | 3 | 7,738 |
+| 1ed9a16 · history | 1,047 | 6,336 | 2 | 7,431 |
+| a013487 · explain A | 409 | 3,908 | 2 | 4,683 |
+| a013487 · history A | 376 | 5,560 | 2 | 7,828 |
+| a013487 · explain B | 383 | 3,085 | 2 | 3,726 |
+| a013487 · history B | 476 | 6,035 | 2 | 6,757 |
+
+Both successful account explanations completed 18–35% faster than the earlier sample. Both history follow-ups were slower than the earlier sample. Authorized facts arrived in under half a second in all four completed final-build requests. These are individual network observations under varying load, with an additional failed repeat described below. They cannot establish a general speedup or reliability rate.
+
+### Live integration checks
+
+- The Next.js production build passed. All 136 Python unit and contract tests passed with one Starlette TestClient deprecation warning. Vercel returned success and Render reported a013487 live.
+- Eight public routes passed at 1280 and 390 pixels, including the shell, practice workflows, evidence, intentional 404 and authentication return routes. All five signed-in areas passed navigation and width checks. Saving a policy, importing eight synthetic accounts, reloading, chat history, expanded mode and mobile table width passed.
+- The live browser clicked Stop during shared context retrieval and again at the writing phase. Render returned prevented and interrupted respectively on both 1ed9a16 and a013487. Each time the test verified no article and no persisted turn before sending a new question. The earlier proxy-only implementation was too slow to interrupt a short reply, which led to the direct connection and immediate abort.
+- An earlier campaign run rejected an invalid model choice. Research, segmentation and channel decisions now send an allowed-value schema on initial and repair requests while retaining server validation. A status-read timeout also exposed a test harness issue. The harness retries transient polling failures within its existing deadline without replaying mutations.
+- The 15-revision synthetic test passed both campaign cycles. It exercised policy and imports, support hold and resolution, sales protection and release, opt-out and deletion, planning, approval, export, outcome import, lesson approval and subsequent reuse. Each plan covered 83 accounts. The second selected the approved variant for all 81 activation accounts and included lesson evidence. Synthetic outcomes do not measure conversion lift.
+
+### Exceptions and recovery
+
+During an additional concurrent timing run one synthetic explanation failed before an answer was confirmed. The AMP inference checkpoint with run prefix `quiet-de0fe6` at 09:39:56 UTC on 2027-01-01 had no receipt. Redacted Render HTTP status entries did not establish a unique provider outcome or billable usage. This was a separate turn from both interrupted calls. Leave it pending until the provider confirms absence or supplies a verified usage receipt for reconciliation via `scripts/reconcile.py`. Do not infer zero usage or replay the same operation. New turns in the standalone rerun succeeded.
+
+The browser's OAuth consent navigation hit a 30-second timeout once. The test harness now permits 90 seconds for that navigation. The full standalone rerun passed invitations, switching workspaces, member scope denial, owner and member OAuth refresh, all seven public MCP tools, Quiet AI grounding, campaign polling and trace review. Temporary users were removed. The hosted site still uses Clerk development authentication and synthetic delivery only. Both final-build interruptions had terminal AMP receipts and no pending writes for those turns.
+
+Run from `ui` with the existing test configuration. These commands use live service quota.
+
+```sh
+node scripts/check-redesign.mjs --hosted
+node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --quiet --design --cancel --mcp
+node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --cycles
+```
+
+## Earlier streaming workspace · cfe068d
 
 [Quiet Hours](https://quiet-hours-self.vercel.app/tool) now displays the contact policy redesign and dock. Render reported the application commit live. The Vercel production domain served the new stylesheet and streamed the browser requests through to FastAPI.
 
