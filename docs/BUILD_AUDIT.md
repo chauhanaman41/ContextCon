@@ -1,6 +1,34 @@
 # Quiet Hours implementation and live integration audit
 
-## Local workspace and Quiet AI redesign
+## Deployed streaming workspace · cfe068d
+
+[Quiet Hours](https://quiet-hours-self.vercel.app/tool) now displays the contact policy redesign and dock. Render reported the application commit live. The Vercel production domain served the new stylesheet and streamed the browser requests through to FastAPI.
+
+### Browser timings
+
+Measurements in milliseconds from submission in Chrome. These are individual synthetic tests on the hosted app, with live Clerk development authentication, AMP, Meko and model inference. The browser measured receipt of each event, excluding the locally rendered snapshot and phase labels.
+
+| Request | Authorized facts | First model text | Text chunks | Verified final response |
+| --- | ---: | ---: | ---: | ---: |
+| Explain AC103 | 546 | 4,372 | 3 | 5,744 |
+| Follow-up about history | 1,293 | 5,160 | 2 | 6,378 |
+
+A separate same-machine replay of the AC103 question against local Next.js and FastAPI with live remote services received facts at 6.904 s, first model text at 29.976 s and completion at 46.284 s. The earlier local development request took 80.220 s. The observed reduction in completion time was about 42%. These are single samples with different build modes and network conditions. They do not establish a percentile or isolate the contribution of each optimization.
+
+Quiet AI now requests streamed model output with usage receipts. The browser receives sanitized guidance fragments from the provider through an NDJSON response. The server reuses the Meko owner session and AMP journal connection within one turn. Individual write checkpoints still commit independently. The restricted reader uses its own credentials. Clear read-only requests can display authorized facts early. Actions stay unavailable until the final revision and permission check. The MCP tools retain their JSON response format. Stopping the display does not cancel remote writes already in progress.
+
+### Release checks
+
+- The production Next.js build passed. 132 Python tests passed, including incremental delivery and interrupted stream handling. One Starlette TestClient deprecation warning remains.
+- All eight public pages passed at 1280 and 390 pixels. The browser checked sign-in and invite redirects, intentional 404, example rotation, tour, search, settings, theme, language, help, notifications, practice workflows and evidence views.
+- All five signed-in areas passed desktop and mobile tab navigation. Policy save, eight-account import, reload, account explanation, follow-up history, mobile chat width, expanded view, invitation, restricted access and workspace switching passed.
+- Both owner and restricted member completed OAuth and token refresh. The member was denied the privacy audience. The owner exercised all seven MCP tools, including reading a scoped account, asking Quiet AI, starting a campaign, polling and checking the resulting trace.
+- The separate 15-revision campaign test passed both cycles with 83 planned accounts per cycle and the expected variant for all 81 activation accounts. Synthetic outcomes test lesson reuse only. No real customer was contacted.
+- A network timeout interrupted the first sign-in attempt. The leftover synthetic identity was identified by its exact creation timestamp and test pattern and removed. The successful runs removed their temporary users. One Clerk token request logged a closed browser during teardown after successful assertions and cleanup. The development Clerk and synthetic-only restrictions described below still apply.
+
+From ui run `node scripts/check-redesign.mjs --hosted`, `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --quiet --design --mcp` and `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --cycles`. These checks consume live service quota.
+
+## Earlier local workspace and Quiet AI redesign
 
 The supplied contact policy prototype informed the bottom dock, three-step navigation, typography and live summary. The existing role permissions, review dialogs and synthetic-only workflow remain in place. The [Quiet AI guide](QUIET_AI.md) explains the new response format and storage limits.
 
