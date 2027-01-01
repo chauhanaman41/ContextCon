@@ -27,7 +27,18 @@ for (const [srcRel, dstRel] of pairs) {
   const dst = path.join(uiRoot, dstRel);
   if (fs.existsSync(src)) {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
+    if (srcRel === "README.md") {
+      // The same Markdown is displayed at /docs, outside the repository tree.
+      const readme = fs.readFileSync(src, "utf8").replace(
+        /\]\((?![a-z]+:|[/#])([^\s)]+)\)/gi,
+        (_, link) => link.startsWith("ui/public/")
+          ? "](/" + link.slice("ui/public/".length) + ")"
+          : "](https://github.com/chauhanaman41/ContextCon/blob/master/" + link + ")"
+      );
+      fs.writeFileSync(dst, readme);
+    } else {
+      fs.copyFileSync(src, dst);
+    }
     copied += 1;
   }
 }

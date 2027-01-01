@@ -1,0 +1,268 @@
+1
+00:00:00,400 --> 00:00:03,440
+Imagine your team is about
+to send a promotion.
+
+2
+00:00:03,440 --> 00:00:05,881
+Support knows the customer needs help.
+
+3
+00:00:05,881 --> 00:00:07,461
+Does marketing know that too?
+
+4
+00:00:08,400 --> 00:00:09,968
+Start the guided tour.
+
+5
+00:00:09,968 --> 00:00:14,051
+Choose your language and date format,
+then open the live workspace.
+
+6
+00:00:14,051 --> 00:00:16,955
+We're signed in as Avery,
+the workspace owner.
+
+7
+00:00:18,297 --> 00:00:20,423
+First, set the contact policy.
+
+8
+00:00:20,423 --> 00:00:23,232
+Allow two messages per
+account every seven days,
+
+9
+00:00:23,232 --> 00:00:25,678
+across email and in-app notifications.
+
+10
+00:00:26,215 --> 00:00:29,217
+Add an approved passage
+from Meko's knowledge base.
+
+11
+00:00:29,217 --> 00:00:32,009
+Here, we prohibit invented
+discounts and
+
+12
+00:00:32,009 --> 00:00:33,767
+false promises about service levels.
+
+13
+00:00:34,325 --> 00:00:35,971
+Import the customer file.
+
+14
+00:00:35,971 --> 00:00:37,870
+In Meko's AMP database,
+
+15
+00:00:37,870 --> 00:00:40,659
+an account ID ties recent
+contacts and
+
+16
+00:00:40,659 --> 00:00:43,648
+channel preferences to consent
+and support status.
+
+17
+00:00:44,400 --> 00:00:48,356
+Of our eighty-eight synthetic
+accounts, eighty-four qualify.
+
+18
+00:00:48,356 --> 00:00:51,312
+The other four show exactly
+why outreach should wait.
+
+19
+00:00:52,400 --> 00:00:54,979
+Switch to support to
+see the urgent ticket.
+
+20
+00:00:54,979 --> 00:00:57,347
+Sales sees a protected account.
+
+21
+00:00:57,347 --> 00:01:00,400
+Privacy can check consent
+and honor an opt-out.
+
+22
+00:01:01,400 --> 00:01:04,314
+Back in campaigns, open Quiet AI.
+
+23
+00:01:04,314 --> 00:01:08,355
+Select account AC103, and
+choose Explain this account.
+
+24
+00:01:09,243 --> 00:01:12,154
+The answer flags a
+critical support hold.
+
+25
+00:01:12,154 --> 00:01:14,170
+Ask what happened previously.
+
+26
+00:01:14,170 --> 00:01:17,441
+The follow-up shows the same
+account's import history
+
+27
+00:01:17,441 --> 00:01:18,737
+and preferred channel.
+
+28
+00:01:19,243 --> 00:01:21,099
+Now build the first campaign.
+
+29
+00:01:21,099 --> 00:01:23,849
+Research checks the
+brand passage in Meko.
+
+30
+00:01:23,849 --> 00:01:25,931
+Segmentation picks a priority,
+
+31
+00:01:25,931 --> 00:01:28,737
+and the channel agent considers
+audience preferences.
+
+32
+00:01:29,400 --> 00:01:30,763
+Review the draft.
+
+33
+00:01:30,763 --> 00:01:34,084
+An activation email helps
+someone finish setup.
+
+34
+00:01:34,084 --> 00:01:37,784
+A returning customer gets an in-app
+message about what's changed.
+
+35
+00:01:39,234 --> 00:01:41,295
+Check the decision trail.
+
+36
+00:01:41,295 --> 00:01:42,665
+Research chose adoption.
+
+37
+00:01:42,665 --> 00:01:45,711
+Segmentation prioritized activation.
+
+38
+00:01:45,711 --> 00:01:47,746
+Each choice has a Meko artifact.
+
+39
+00:01:48,204 --> 00:01:51,023
+Approve the plan and
+export the reviewed file.
+
+40
+00:01:51,023 --> 00:01:52,788
+This demo sends nothing.
+
+41
+00:01:52,788 --> 00:01:56,780
+Instead, we'll upload synthetic
+outcomes for every approved account.
+
+42
+00:01:57,273 --> 00:01:59,445
+Compare the activation messages.
+
+43
+00:01:59,445 --> 00:02:02,717
+Variant one converted thirty-one
+of forty-one accounts,
+
+44
+00:02:02,717 --> 00:02:05,000
+versus eight of forty for variant two.
+
+45
+00:02:05,000 --> 00:02:07,705
+These are simulated
+results, not proof of lift.
+
+46
+00:02:08,400 --> 00:02:09,907
+Approve the lesson.
+
+47
+00:02:09,907 --> 00:02:12,924
+Meko stores the evidence
+and promotes the preference
+
+48
+00:02:12,924 --> 00:02:16,784
+to shared memory, where the copy
+agent can retrieve it next time.
+
+49
+00:02:18,400 --> 00:02:21,217
+Import a fresh snapshot
+and build again.
+
+50
+00:02:21,217 --> 00:02:23,849
+This time, check the decision
+trail for the
+
+51
+00:02:23,849 --> 00:02:26,677
+approved lesson before reviewing
+the new messages.
+
+52
+00:02:28,400 --> 00:02:31,133
+In cycle one, both versions ran.
+
+53
+00:02:31,133 --> 00:02:35,353
+Now all eighty-one activation
+accounts use the approved copy.
+
+54
+00:02:35,353 --> 00:02:39,557
+Approve and export again, then
+import the second round of outcomes.
+
+55
+00:02:40,262 --> 00:02:44,035
+Connect an external assistant
+to this MCP address.
+
+56
+00:02:44,035 --> 00:02:48,094
+After OAuth sign-in, the
+client discovers seven tools,
+
+57
+00:02:48,094 --> 00:02:50,716
+including campaign review and Quiet AI.
+
+58
+00:02:51,400 --> 00:02:54,169
+Request support context for AC103.
+
+59
+00:02:54,169 --> 00:02:58,269
+You see the urgent ticket, but
+no ownership or consent fields.
