@@ -189,6 +189,7 @@ class Team:
             return await self.service.model.generate_validated_json(system_prompt=payload["prompt"],
                 user_prompt=json.dumps({k:payload[k] for k in ("context","options")}),validator=validate,
                 extra_secrets=self.service.cfg.secret_values(),
+                **({"choices_allowed":options} if agent in {"research","segmentation","channel"} else {}),
                 **({"on_partial":partial} if emit and agent=="quiet" else {}))
         async def invoke():
             return await control.generate(generate) if control else await generate()

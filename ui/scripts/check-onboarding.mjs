@@ -237,10 +237,16 @@ try {
     await page.getByLabel("Account context").selectOption("AC103");
     if(process.argv.includes("--cancel")){
       for(const [phase,expected] of [["Reading shared context","prevented"],["Writing a reply","interrupted"]]){
-        await page.getByText("Explain this account",{exact:true}).click();
-        await expect(page.locator(".qaThinking")).toContainText(phase,{timeout:60000});
+        await page.getByRole("button",{name:"Explain this account",exact:true}).click();
+
         const cancel=page.waitForResponse(r=>r.url().includes("/workspace/quiet/cancel"));
-        await page.getByRole("button",{name:"Stop generating"}).click();
+        // Respond on the first rendered frame, without Playwright assertion backoff.
+        await page.waitForFunction(phase=>{
+          const stop=document.querySelector('button[aria-label="Stop generating"]');
+          if(!stop || !document.querySelector(".qaThinking")?.textContent?.includes(phase))return false;
+          stop.click();
+          return true;
+        },phase,{timeout:60000});
         const response=await cancel;
         assert.equal(response.status(),200);
         const {status}=await response.json();
@@ -253,7 +259,7 @@ try {
         assert.equal((await history.json()).turns.length,0);
       }
     }
-    await page.getByText("Explain this account",{exact:true}).click();
+    await page.getByRole("button",{name:"Explain this account",exact:true}).click();
     await expect(page.locator(".qaBox article p, .qaBox [role=alert]").last()).toBeVisible({timeout:240000});
     await expect(page.locator(".qaBox article p, .qaBox [role=alert]").last()).toContainText("Support hold");
     await verifyStream(page);

@@ -67,3 +67,24 @@ async def test_stop_before_start_and_after_completion():
     other=TurnControl()
     assert await other.generate(generate)=="reply"
     assert other.stop()=="finished"
+
+
+@pytest.mark.asyncio
+async def test_campaign_choices_are_constrained_on_repair():
+    from src.agents.llm import StatelessModelClient
+    requests=[]
+    async def post(url,headers,json):
+        requests.append(json)
+        text='{"choice":"other"}' if len(requests)==1 else '{"choice":"adoption"}'
+        return {"choices":[{"message":{"content":text}}]}
+    def validate(value):
+        if value["choice"]!="adoption":
+            raise ValueError("Invalid choice")
+        return value["choice"]
+    client=StatelessModelClient(base_url="https://example.invalid",api_key="test",model_id="test",http_post_fn=post)
+    result=await client.generate_validated_json(system_prompt="Choose",user_prompt="option",
+        choices_allowed=["adoption"],validator=validate)
+    assert result.valid and result.repair_attempted
+    for request in requests:
+        schema=request["response_format"]["json_schema"]["schema"]
+        assert schema["properties"]["choice"]["enum"]==["adoption"]

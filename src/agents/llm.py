@@ -55,8 +55,10 @@ class StatelessModelClient:
             data = resp.json()
         return [str(m["id"]) for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
 
-    async def _complete_raw(self, system_prompt: str, user_prompt: str, on_partial=None) -> tuple[str, int, int, str, bool]:
+    async def _complete_raw(self, system_prompt: str, user_prompt: str, on_partial=None, choices_allowed=None) -> tuple[str, int, int, str, bool]:
         prompt_hash = sha256_canonical({"model": self._model_id, "sys": system_prompt, "user": user_prompt})
+        if choices_allowed:
+            prompt_hash = sha256_canonical([prompt_hash, list(choices_allowed)])
         if prompt_hash in self._cache:
             text, in_tok, out_tok = self._cache[prompt_hash]
             return text, in_tok, out_tok, prompt_hash, True
@@ -70,6 +72,11 @@ class StatelessModelClient:
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if choices_allowed:
+            payload["response_format"] = {"type":"json_schema", "json_schema":{
+                "name":"campaign_choice", "strict":True, "schema":{
+                    "type":"object", "properties":{"choice":{"type":"string","enum":list(choices_allowed)}},
+                    "required":["choice"], "additionalProperties":False}}}
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -120,9 +127,10 @@ class StatelessModelClient:
         validator: Callable[[Any], Any],
         extra_secrets: tuple[str, ...] = (),
         on_partial=None,
+        choices_allowed=None,
     ) -> ModelCallResult:
         """Validate model JSON output, retry ONCE with error repair, then abstain safely."""
-        raw, in_tok, out_tok, p_hash, hit = await self._complete_raw(system_prompt, user_prompt, on_partial)
+        raw, in_tok, out_tok, p_hash, hit = await self._complete_raw(system_prompt, user_prompt, on_partial, choices_allowed)
         try:
             parsed = json.loads(raw)
             validated = validator(parsed)
@@ -146,7 +154,7 @@ class StatelessModelClient:
                 f"Your previous output failed strict schema validation: {err_msg}. "
                 f"Return ONLY a valid JSON object conforming to the schema; use its empty wrapper value to abstain."
             )
-            raw2, in2, out2, p_hash2, hit2 = await self._complete_raw(system_prompt, repair_prompt)
+            raw2, in2, out2, p_hash2, hit2 = await self._complete_raw(system_prompt, repair_prompt, choices_allowed=choices_allowed)
             try:
                 parsed2 = json.loads(raw2)
                 validated2 = validator(parsed2)
