@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AlertCircle, ArrowRight, CheckCircle2 } from "lucide-react";
-import { Valley } from "@/components/valley";
 import { Wordmark } from "@/components/site-nav";
 
 export default function InviteAcceptPage() {
@@ -54,7 +53,6 @@ export default function InviteAcceptPage() {
   return (
     <div className="welcome">
       <aside className="welcomeArt">
-        <Valley />
         <Wordmark />
         <h1>
           Join your

@@ -26,9 +26,23 @@ class StreamableHttpMekoTransport:
         self._api_url = api_url
         self._api_key = api_key
         self._timeout_s = timeout_s
+        self._active = None
+
+    @asynccontextmanager
+    async def reuse(self):
+        """Only a single turn owns this transport, credential and event loop."""
+        async with self._session() as session:
+            self._active = session
+            try:
+                yield
+            finally:
+                self._active = None
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[ClientSession]:
+        if self._active is not None:
+            yield self._active
+            return
         headers = {"Authorization": f"Bearer {self._api_key}"}
         async with httpx.AsyncClient(
             headers=headers,

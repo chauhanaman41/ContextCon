@@ -1,5 +1,15 @@
 # Quiet Hours implementation and live integration audit
 
+## Local workspace and Quiet AI redesign
+
+The supplied contact policy prototype informed the bottom dock, three-step navigation, typography and live summary. The existing role permissions, review dialogs and synthetic-only workflow remain in place. The [Quiet AI guide](QUIET_AI.md) explains the new response format and storage limits.
+
+- The Python suite passed 130 tests. One Starlette TestClient deprecation warning remains.
+- The local production build passed the public browser suite at 1280 and 390 pixels across eight routes, including the home tour, settings, practice and evidence interactions.
+- The local production-mode UI and API used live development Clerk, Meko, AMP and inference with synthetic data. All five work areas passed desktop and mobile navigation. Policy save, import, reload, invite acceptance, membership boundaries and workspace switching passed. Both temporary users were removed.
+- Quiet AI explained the AC103 support hold, retained the selected account through a history follow-up and displayed its activity and source in the expanded view. The mobile dialog width check passed. The first measured development reply took about 80 seconds. The snapshot and elapsed time help during the wait. This is not streaming generation. The revised guide, privacy wording and account-clearing list shortcut were finalized after the two-turn test.
+- Reproduce from ui with the local API and frontend running using `node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --quiet --design`. This consumes live service quota. The release below predates these local changes.
+
 ## OAuth release
 
 The hosted app uses Clerk development credentials. The owner chose to keep the shared Vercel address without a custom domain. [Clerk's Vercel deployment guide](https://clerk.com/docs/guides/development/deployment/vercel) requires DNS control of an owned domain for production keys. No production instance was created. Use synthetic data only.

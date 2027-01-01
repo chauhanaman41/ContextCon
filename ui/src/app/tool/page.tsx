@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { UserButton, useUser } from "@clerk/nextjs";
-import { Valley } from "@/components/valley";
 import { Wordmark } from "@/components/site-nav";
 import { roles } from "@/lib/roles";
 import { Desk } from "@/components/desk";
@@ -33,7 +32,7 @@ function SignedInWorkspace() {
 
 function Entry({ error, retry }: { error?: string; retry?: () => void }) {
   return <div className="welcome">
-    <aside className="welcomeArt"><Valley /><Wordmark /><h1>Space for<br/>the <em>right</em><br/>conversation.</h1></aside>
+    <aside className="welcomeArt"><Wordmark /><h1>Space for<br/>the <em>right</em><br/>conversation.</h1></aside>
     <div className="authPanel doc-fade-in">
       <div className="welcomeTopRow"><span className="kicker">YOUR WORKSPACE</span>{clerkEnabled && <UserButton />}</div>
       <h1>{error ? "Workspace unavailable" : "Welcome to Quiet Hours"}</h1>

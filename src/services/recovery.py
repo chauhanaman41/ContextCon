@@ -1,5 +1,6 @@
 """Independent AMP checkpoints survive rollback of the enclosing campaign transaction."""
 from dataclasses import asdict
+from contextlib import contextmanager
 from psycopg.types.json import Jsonb
 
 from src.adapters.meko.adapter import ToolCallResult
@@ -48,6 +49,26 @@ class Journal:
     def __init__(self, db, transport):
         self.db, self.transport = db, transport
         self.scope = None
+        self._turn_connection = None
+
+    @contextmanager
+    def reuse_writer(self):
+        # Keep session advisory locks scoped to this turn and release by closing.
+        with self.db.connection("app_rw") as conn:
+            self._turn_connection = conn
+            try:
+                yield
+            finally:
+                self._turn_connection = None
+
+    @contextmanager
+    def _checkpoint(self):
+        if self._turn_connection is None:
+            with self.db.connection("app_rw") as conn:
+                yield conn
+        else:
+            yield self._turn_connection
+            self._turn_connection.commit()
 
     async def list_tools(self):
         return await self.transport.list_tools()
@@ -56,7 +77,7 @@ class Journal:
         if not self.scope:
             raise RuntimeError("Write outside campaign scope")
         op, digest = operation_identity(self.scope,tool,arguments)
-        with self.db.connection("app_rw") as conn:
+        with self._checkpoint() as conn:
             conn.execute("SELECT pg_advisory_lock(hashtext(%s))",(op,))
             pending = conn.execute("""SELECT op_key FROM qh_control.write_journal
                 WHERE run_ref=%s AND receipt IS NULL AND op_key<>%s LIMIT 1""",(self.scope,op)).fetchone()

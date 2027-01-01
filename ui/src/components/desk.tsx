@@ -18,8 +18,6 @@ import {
   Home,
   Layers,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
   RefreshCw,
   Search,
   Sliders,
@@ -117,7 +115,7 @@ function PolicyForm({ saved, busy, readOnly, submit }: { saved?: Policy; busy: b
 
   return (
     <form
-      className="panel settings"
+      className="policyGrid settings"
       onSubmit={(e) => {
         e.preventDefault();
         if (readOnly) return;
@@ -125,7 +123,7 @@ function PolicyForm({ saved, busy, readOnly, submit }: { saved?: Policy; busy: b
         submit({ ...p, passage: p.passage.trim(), blocked: words.split(",").map((s) => s.trim()).filter(Boolean) });
       }}
     >
-      <div className="sectionTitle">
+      <section className="panel policyMain"><div className="sectionTitle">
         <h3>Contact limits</h3>
         <span className="tag good">{saved ? "Configured" : "New policy"}</span>
       </div>
@@ -133,7 +131,7 @@ function PolicyForm({ saved, busy, readOnly, submit }: { saved?: Policy; busy: b
       <div className="chipRow" aria-label="Policy templates">
         <small><b>Quick presets:</b></small>
         {POLICY_TEMPLATES.map((tpl) => (
-          <button key={tpl.id} type="button" className="chipBtn" disabled={busy || readOnly} onClick={() => applyPreset(tpl.policy)}>
+          <button key={tpl.id} aria-pressed={p.cap===tpl.policy.cap && p.passage===tpl.policy.passage && p.channels.join()===tpl.policy.channels.join()} type="button" className="chipBtn" disabled={busy || readOnly} onClick={() => applyPreset(tpl.policy)}>
             {tpl.name}
           </button>
         ))}
@@ -209,12 +207,23 @@ function PolicyForm({ saved, busy, readOnly, submit }: { saved?: Policy; busy: b
         />
       </label>
 
+      </section>
+      <aside className="policyPreview">
+        <h3>Your policy</h3>
+        <dl aria-live="polite">
+          <div><dt>Limit</dt><dd>{p.cap || "—"} per 7 days</dd></div>
+          <div><dt>Channels</dt><dd>{p.channels.map(c=>channels[c as keyof typeof channels]).join(", ") || "None"}</dd></div>
+          <div><dt>Brand rules</dt><dd>{p.passage.trim().length>=8?"Ready for review":"Passage needed"}</dd></div>
+          <div><dt>Blocked phrases</dt><dd>{words.split(",").filter(w=>w.trim()).length}</dd></div>
+        </dl>
+        <p>Changes apply to your next plan. You’ll review them before they take effect.</p>
       <div className="chipRow">
         <button disabled={busy || readOnly || !p.channels.length || p.passage.trim().length < 8} className="pill">
           Save policy <Check size={16} />
         </button>
         {dirty && <small>Unsaved changes</small>}
       </div>
+      </aside>
     </form>
   );
 }
@@ -551,24 +560,11 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
   const isDark = prefs.theme === "dark";
 
   return (
-    <div className={"workspace" + (prefs.sidebarCollapsed ? " collapsed" : "")}>
+    <div className="workspace workroom">
       <aside className="rail">
-        <div className="railBrandRow">
-          {!prefs.sidebarCollapsed && <Wordmark />}
-          <button
-            type="button"
-            className="iconBtn railCollapseBtn"
-            aria-label={prefs.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={prefs.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            onClick={() => updatePrefs({ sidebarCollapsed: !prefs.sidebarCollapsed })}
-          >
-            {prefs.sidebarCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-          </button>
-        </div>
-
-        <div className="profile">
+        <div className="deskIdentity"><Wordmark />        <div className="profile">
           {clerk ? <UserButton /> : <div className="avatar">{Array.from(name)[0].toUpperCase()}</div>}
-          {!prefs.sidebarCollapsed && (
+          {(
             <div>
               <b>{name}</b>
               <small>{clerk ? (isOwner ? "Workspace owner" : "Team member") : "Local operator"}</small>
@@ -576,7 +572,7 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
           )}
         </div>
 
-        {!prefs.sidebarCollapsed && workspaces.length > 1 && (
+        {workspaces.length > 1 && (
           <select className="workspacePicker" aria-label="Active workspace" value={workspaceId} disabled={busy} onChange={(e) => changeWorkspace(e.target.value)}>
             {workspaces.map((w) => (
               <option key={w.workspace_id} value={w.workspace_id}>
@@ -586,16 +582,19 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
           </select>
         )}
 
+</div>
+        <div className="dock" aria-label="Workspace navigation">
+        <Link className="dockHome" href="/" title="Quiet Hours home"><Home size={18}/><span>Quiet Hours</span></Link>
         {areas.length > 1 && (
           <div className="railRoles" role="group" aria-label="Workspace tools">
-            {!prefs.sidebarCollapsed && <small>WORKSPACE</small>}
+
             {areas.map((r) => (
               <button
                 key={r.id}
                 type="button"
                 disabled={busy && !!busyAction && busyAction !== "load"}
                 aria-pressed={!showTeam && r.id === id}
-                title={r.summary}
+                title={r.tool} aria-label={r.tool}
                 className={"railRoleBtn" + (!showTeam && r.id === id ? " active" : "")}
                 onClick={() => (r.id === id ? go(0) : switchRole(r.id))}
               >
@@ -606,11 +605,17 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
           </div>
         )}
 
-        <nav aria-label="Current tools">
+        <div className="dockLinks"><Link href="/practice" aria-label="Practice mode" title="Practice mode"><Sparkles size={18}/></Link><Link href="/docs" title="Field guide" aria-label="Field guide"><FileText size={18}/></Link></div>
+            {data && !showTeam && <QuietAI key={workspaceId+id} role={id} query={wsOnlyQs} rows={data.rows}
+              revision={data.revision} locked={busy||prefs.readOnly} review={(action,account)=>request(
+                "Confirm "+action+" "+account,action,{account},action==="plan"?"Create a reviewable draft using Meko? No messages will be sent.":undefined
+              )}/>}
+        </div>
+        <nav aria-label="Current tools" className={id==="operations"&&!showTeam?"policyNav":""}>
           {role.tabs.map((t, i) => {
             const Icon = i === 0 ? role.icon : tabIcons[i];
             return (
-              <button onClick={() => go(i)} aria-current={!showTeam && tab === i ? "page" : undefined} key={t}>
+              <button className="toolTab" data-sequence={i+1} data-caption={id==="operations"?[data?.policy?"Policy saved":"Set limits and brand rules",data?.snapshot?"Snapshot imported":"Add your accounts","Review contact history"][i]:undefined} onClick={() => go(i)} aria-current={!showTeam && tab === i ? "page" : undefined} key={t}>
                 <Icon size={18} />
                 {t}
               </button>
@@ -624,11 +629,6 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
           )}
         </nav>
 
-        <div className="railEnd">
-          <Link href="/practice"><Sparkles size={16} />Practice mode</Link>
-          <Link href="/docs"><FileText size={16} />Field guide</Link>
-          <Link href="/"><Home size={16} />Home</Link>
-        </div>
       </aside>
 
       <section className="deskBody">
@@ -637,10 +637,6 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
             <Link href="/" className="quietLink" style={{ display: "inline" }}>Home</Link> / {showTeam ? "Workspace" : role.tool} / <b>{title}</b>
           </span>
           <div className="chipRow" style={{ margin: 0 }}>
-            {data && !showTeam && <QuietAI role={id} query={wsOnlyQs} accounts={data.rows.map(r=>r.account)}
-              revision={data.revision} locked={busy||prefs.readOnly} review={(action,account)=>request(
-                "Confirm "+action+" "+account,action,{account},action==="plan"?"Create a reviewable draft using Meko? No messages will be sent.":undefined
-              )}/>}
             <span className={"qh-conn-pill " + (online ? "ok" : "warn")} role="status">
               <span className="qh-dot" /> {online ? "Connected" : "Offline"}
             </span>
@@ -727,7 +723,7 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
 
               {data && (
                 <>
-                  <div className="stats">
+                  <div className={"stats"+(title==="Contact policy"?" compactStats":"")}>
                     {[
                       [formatNumber(accounts.length, prefs.numberLocale), "Accounts"],
                       ...(id === "lifecycle" || id === "operations"
@@ -741,7 +737,7 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
                     ))}
                   </div>
 
-                  {(needsPolicy || needsImport) && (
+                  {title!=="Contact policy" && (needsPolicy || needsImport) && (
                     <div className="onboardingRail" role="region" aria-label="Workspace setup checklist">
                       <div style={{ flex: 1, minWidth: 220 }}>
                         <b>Quick setup checklist ({setupPct}%)</b>

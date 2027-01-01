@@ -21,6 +21,15 @@ const visible = async locator => {
     throw error;
   }
 };
+async function verifyStream(page) {
+  const times=await page.evaluate(()=>{
+    const start=performance.getEntriesByName("quiet-start")[0].startTime;
+    const ms=key=>performance.getEntriesByName("quiet-"+key).map(item=>Math.round(item.startTime-start));
+    return {facts:ms("facts")[0],first:ms("delta")[0],chunks:ms("delta").length,done:ms("done")[0]};
+  });
+  console.log("Quiet AI browser timings (ms)",times);
+  assert(times.chunks>0 && times.first<times.done,"Model text must arrive before the saved response");
+}
 async function remoteChecks(page, member=false) {
   if (!process.argv.includes("--mcp")) return;
   assert(process.argv.includes("--hosted"));
@@ -104,6 +113,9 @@ async function user(firstName) {
   created.push(account.id);
   const page = await (await browser.newContext({baseURL})).newPage();
   page.setDefaultTimeout(30000);
+  if(process.argv.includes("--design")) page.on("console",message=>{
+    if(message.type()==="error") console.log(message.text().split("\n")[0].slice(0,110));
+  });
   page.on("pageerror", e => errors.push(e.name));
   page.on("response", r => {
     if (r.url().includes("/api/proxy/workspace") && r.status() >= 400)
@@ -180,6 +192,11 @@ try {
   await expect(page.locator(".deskInner h1")).toHaveText("Contact policy");
   await expect(page.locator(".profile b")).toHaveText("Owner");
   await expect(page.locator('input[name="role"]')).toHaveCount(0);
+  const design=process.argv.includes("--design");
+  const capture=async name=>{
+    if(design)await page.screenshot({path:"../.pytest_cache/"+name+".png"});
+  };
+  await capture("policy");
   const areas = page.locator(".railRoleBtn");
   await expect(areas).toHaveCount(5);
   if (!process.argv.includes("--tools-only")) for (const [index, title] of ["Campaign plan","Contact policy","Support holds","Account protection","Consent requests"].entries()) {
@@ -219,9 +236,23 @@ try {
     await page.getByRole("button",{name:"Open Quiet AI"}).click();
     await page.getByLabel("Account context").selectOption("AC103");
     await page.getByText("Explain this account",{exact:true}).click();
-    await expect(page.locator(".qaBox article p").last()).toContainText("Support hold",{timeout:240000});
+    await expect(page.locator(".qaBox article p, .qaBox [role=alert]").last()).toBeVisible({timeout:240000});
+    await expect(page.locator(".qaBox article p, .qaBox [role=alert]").last()).toContainText("Support hold");
+    await verifyStream(page);
+    if(design){
+      await expect(page.locator(".qaData").last()).toBeVisible();
+      await capture("mobile-chat");
+      await page.getByLabel("Ask Quiet AI").fill("What happened previously? Show the history.");
+      await page.getByLabel("Send question").click();
+      await expect(page.locator(".qaBox article")).toHaveCount(2,{timeout:180000});
+      await expect(page.locator(".qaBox article").last()).toContainText("activity");
+      await verifyStream(page);
+      assert(await page.locator(".qaBox").evaluate(el=>el.scrollWidth<=el.clientWidth));
+      await page.setViewportSize({width:1280,height:860});
+    }
     await page.getByLabel("Toggle full page").click();
     await expect(page.locator(".qaWide")).toBeVisible();
+    await capture("full-chat");
     await page.getByLabel("Close Quiet AI").click();
     console.log("Quiet AI account grounding passed");
   }
@@ -258,6 +289,7 @@ try {
   console.log("Hosted workspace checks passed");
   }
 } catch(e) {
+  if(process.argv.includes("--design"))console.log(e.stack?.split("\n").filter(l=>l.includes("check-onboarding.mjs:")||l.includes("intercepts pointer")).slice(-3));
   console.error(e.name, e.errors?.map(err=>[err.code,err.meta?.paramName]) ?? String(e.message).split("\n")[0].slice(0,120));
   process.exitCode=1;
 } finally {

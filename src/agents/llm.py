@@ -55,7 +55,7 @@ class StatelessModelClient:
             data = resp.json()
         return [str(m["id"]) for m in data.get("data", []) if isinstance(m, dict) and "id" in m]
 
-    async def _complete_raw(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int, str, bool]:
+    async def _complete_raw(self, system_prompt: str, user_prompt: str, on_partial=None) -> tuple[str, int, int, str, bool]:
         prompt_hash = sha256_canonical({"model": self._model_id, "sys": system_prompt, "user": user_prompt})
         if prompt_hash in self._cache:
             text, in_tok, out_tok = self._cache[prompt_hash]
@@ -79,6 +79,19 @@ class StatelessModelClient:
         else:
             async with httpx.AsyncClient(timeout=self._timeout_s) as client:
                 for attempt in range(3):
+                    if on_partial:
+                        async with client.stream("POST",f"{self._base_url}/chat/completions",
+                                headers=headers,json={**payload,"stream":True,"stream_options":{"include_usage":True}}) as stream:
+                            if stream.status_code in (400, 422):
+                                # Providers without usage-bearing streams must use the normal receipt path.
+                                on_partial=None
+                            elif stream.status_code in (429,502,503,504) and attempt<2:
+                                await asyncio.sleep(2**attempt)
+                                continue
+                            else:
+                                stream.raise_for_status()
+                                data=await read_completion(stream.aiter_lines(),on_partial)
+                                break
                     resp = await client.post(f"{self._base_url}/chat/completions", headers=headers, json=payload)
                     if resp.status_code in (429, 502, 503, 504) and attempt < 2:
                         retry_after = resp.headers.get("Retry-After")
@@ -106,9 +119,10 @@ class StatelessModelClient:
         user_prompt: str,
         validator: Callable[[Any], Any],
         extra_secrets: tuple[str, ...] = (),
+        on_partial=None,
     ) -> ModelCallResult:
         """Validate model JSON output, retry ONCE with error repair, then abstain safely."""
-        raw, in_tok, out_tok, p_hash, hit = await self._complete_raw(system_prompt, user_prompt)
+        raw, in_tok, out_tok, p_hash, hit = await self._complete_raw(system_prompt, user_prompt, on_partial)
         try:
             parsed = json.loads(raw)
             validated = validator(parsed)
@@ -124,6 +138,8 @@ class StatelessModelClient:
                 cache_hit=hit,
             )
         except (json.JSONDecodeError, ContractValidationError, ValueError) as first_err:
+            if on_partial:
+                on_partial("")
             err_msg = redact_text(str(first_err)[:300], extra_secrets)
             repair_prompt = (
                 f"{user_prompt}\n\n"
@@ -158,3 +174,32 @@ class StatelessModelClient:
                     cache_hit=hit and hit2,
                     redacted_error=redact_text(str(second_err)[:300], extra_secrets),
                 )
+
+async def read_completion(lines, on_partial):
+    """Parse OpenAI-compatible SSE. Never pass reasoning or usage frames to the UI."""
+    text = ""
+    usage = {}
+    finished = False
+    async for line in lines:
+        if not line.startswith("data:"):
+            continue
+        value = line[5:].strip()
+        if value == "[DONE]":
+            finished = True
+            break
+        event = json.loads(value)
+        if event.get("error"):
+            raise RuntimeError("Provider interrupted generation")
+        usage = event.get("usage") or usage
+        for part in event.get("choices") or []:
+            delta = part.get("delta", {}).get("content")
+            if isinstance(delta, str) and delta:
+                text += delta
+                if len(text)>8192:
+                    raise ValueError("Response too long")
+                on_partial(text)
+            if part.get("finish_reason")=="stop":
+                finished = True
+    if not finished or not text:
+        raise RuntimeError("Incomplete model response")
+    return {"choices":[{"message":{"content":text}}], "usage":usage}

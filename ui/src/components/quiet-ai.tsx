@@ -1,19 +1,31 @@
 "use client";
 
 import {useEffect,useRef,useState} from "react";
-import {ArrowUp,Expand,Minimize2,Sparkles,X} from "lucide-react";
+import {ArrowUp,Expand,Minimize2,Sparkles,X,Copy,Check,Square} from "lucide-react";
 
-type Turn={summary:string;answer?:string;intent:string;revision:number;conversation:string;
+type Turn={account?:string;guidance?:string;table?:Record<string,unknown>[];summary:string;answer?:string;intent:string;revision:number;conversation:string;
   suggestion?:{action:string;account:string}};
-type Props={role:string;query:string;accounts:string[];revision:number;locked:boolean;
+type Props={role:string;query:string;rows:{account:string;[k:string]:string}[];revision:number;locked:boolean;
   review:(action:string,account:string)=>void};
 
-export function QuietAI({role,query,accounts,revision,locked,review}:Props){
+export function QuietAI({role,query,rows,revision,locked,review}:Props){
   const box=useRef<HTMLDialogElement>(null);
   const end=useRef<HTMLDivElement>(null);
   const [open,show]=useState(false),[wide,expand]=useState(false);
   const [turns,set]=useState<Turn[]>([]),[input,edit]=useState(""),[account,pick]=useState("");
   const [busy,wait]=useState(false),[error,fail]=useState("");
+  const [seconds,tick]=useState(0);
+  useEffect(()=>{
+    if(!busy){tick(0);return;}
+    const started=Date.now();
+    const timer=setInterval(()=>tick(Math.floor((Date.now()-started)/1000)),1000);
+    return ()=>clearInterval(timer);
+  },[busy]);
+  const [phase,progress]=useState("Connecting"),[draft,write]=useState(""),[facts,preview]=useState("");
+  const request=useRef<AbortController|null>(null);
+  const [pending,ask]=useState(""),[copied,mark]=useState(-1);
+  const editor=useRef<HTMLTextAreaElement>(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
   const endpoint="/api/proxy/workspace/quiet"+query;
   useEffect(()=>{
     if(!open)return;
@@ -24,21 +36,68 @@ export function QuietAI({role,query,accounts,revision,locked,review}:Props){
       .catch(()=>{if(!ctrl.signal.aborted)fail("History unavailable. Check your workspace access.")});
     return ()=>ctrl.abort();
   },[open,role,query,endpoint]);
-  useEffect(()=>{end.current?.scrollIntoView({block:"nearest"})},[turns,busy]);
+  useEffect(()=>{end.current?.scrollIntoView({block:"nearest"})},[turns,busy,draft,facts]);
   async function send(question:string){
     if(busy||question.trim().length<2)return;
-    wait(true);fail("");edit("");
+    const mentioned=rows.filter(row=>question.toLowerCase().split(/[^a-z0-9_-]+/).includes(row.account.toLowerCase()));
+    const target=question.trim().toLowerCase()==="list eligible accounts"?"":mentioned.length===1?mentioned[0].account:account;
+    if(target!==account)pick(target);
+    const controller=new AbortController();
+    request.current=controller;
+    performance.clearMarks("quiet-start");
+    performance.clearMarks("quiet-facts");
+    performance.clearMarks("quiet-delta");
+    performance.clearMarks("quiet-done");
+    performance.mark("quiet-start");
+    progress("Connecting");preview("");write("");
+    wait(true);ask(question);fail("");edit("");
     try{
-      const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
-        body:JSON.stringify({role,account,question})});
-      const d=await r.json();
-      if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:"Please check your request.");
+      const r=await fetch(endpoint,{signal:controller.signal,method:"POST",headers:{Accept:"application/x-ndjson","Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
+        body:JSON.stringify({role,account:target,question})});
+      if(!r.ok){
+        const error=await r.json();
+        throw Error(typeof error.detail==="string"?error.detail:"Please check your request.");
+      }
+      if(!r.body || !r.headers.get("content-type")?.startsWith("application/x-ndjson"))throw Error("Streaming unavailable. Refresh and try again.");
+      const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer="",result:Turn|undefined;
+      while(!result){
+        const chunk=await reader.read();
+        if(chunk.done)throw Error("Connection interrupted. Reopen chat to check the saved reply.");
+        buffer+=chunk.value;
+        const lines=buffer.split("\n");
+        buffer=lines.pop()||"";
+        for(const line of lines){
+          if(!line.trim())continue;
+          const {type,value}=JSON.parse(line);
+          if(type==="error")throw Error(value);
+          if(type==="phase")progress(value);
+          if(type==="facts"&&value.revision===revision){
+            performance.mark("quiet-facts");preview(value.answer);
+          }
+          if(type==="delta"){performance.mark("quiet-delta");write(text=>text+value)}
+          if(type==="reset")write("");
+          if(type==="done"){performance.mark("quiet-done");result=value;}
+        }
+      }
+      const d=result;
+      if(d.account)pick(d.account);
       set(t=>[...t,{...d,summary:question}]);
-    }catch(e){fail(e instanceof Error?e.message:"Unable to connect.");edit(question)}
-    finally{wait(false)}
+    }catch(e){if(!controller.signal.aborted)fail(e instanceof Error?e.message:"Unable to connect.");edit(question)}
+    finally{preview("");write("");wait(false);ask("");request.current=null;requestAnimationFrame(()=>editor.current?.focus())}
   }
-  const prompts=account?["Show account history","Explain this account"]:
-    ["Summarize this audience",...(role==="lifecycle"?["What worked?","Draft a campaign"]:["Help"])];
+  const selected=rows.find(row=>row.account===account);
+  const accounts=rows.map(row=>row.account);
+  const last=turns[turns.length-1];
+  const prompts=account?[...(last?.intent==="history"?["Explain this account"]:["Show account history","Explain this account"]),
+    ...(selected?.decision?["List eligible accounts"]:role==="support"?[selected?.ticket==="P1"||selected?.ticket==="P2"?"Resolve this hold":"Place a support hold"]:[])]:
+    ["Summarize this audience",...(role==="lifecycle"?["What worked?","Draft a campaign","Explain the decision trail"]:role==="operations"?["Explain the contact policy","List eligible accounts"]:["List accounts","Help"])];
+  async function copy(t:Turn,i:number){
+    try{
+      await navigator.clipboard.writeText([t.answer,...(t.table||[]).map(row=>Object.entries(row).map(([k,v])=>k+" "+v).join(" · ")),t.guidance].filter(Boolean).join("\n"));
+      mark(i);setTimeout(()=>mark(-1),1700);
+    }catch{fail("Clipboard unavailable. Select the reply to copy it.")}
+  }
   return <>
     <button type="button" className="qaLaunch" aria-label="Open Quiet AI" onClick={()=>{show(true);box.current?.showModal()}}><Sparkles size={16}/> Quiet AI</button>
     <dialog className={"qaBox"+(wide?" qaWide":"")} ref={box} onClose={()=>show(false)} aria-label="Quiet AI">
@@ -48,17 +107,35 @@ export function QuietAI({role,query,accounts,revision,locked,review}:Props){
       </header>
       <section key={revision} aria-live="polite">
         <small>MEKO CLOUD · {role.toUpperCase()}</small>
-        <h2>What would you like to know?</h2>
-        <p>Explore your current view or review an account. Changes require confirmation.</p>
-        {turns.map((t,i)=><article key={i}>
-          <b>{t.summary||t.intent}</b>
-          <p>{t.revision===revision&&t.answer?t.answer:"Earlier request · "+t.intent}</p>
-          <details><summary>Decision source</summary>AMP revision {t.revision} · Meko conversation {t.conversation}</details>
-          {t.suggestion&&i===turns.length-1&&t.revision===revision&&<button className="pill" disabled={locked||busy} onClick={()=>{
-            box.current?.close();review(t.suggestion!.action,t.suggestion!.account)
-          }}>Review {t.suggestion.action}</button>}
-        </article>)}
-        {busy&&<p role="status">Checking shared context…</p>}
+        {!turns.length&&!pending&&<div className="qaIntro"><Sparkles size={30}/><h2>What should we look at?</h2>
+          <p>Ask me about your audience, a contact decision or the next step in your campaign. I’ll use what you can see in this workspace.</p></div>}
+        {turns.map((t,i)=>{
+          const current=t.revision===revision && !!t.answer;
+          const columns=Object.keys(t.table?.[0]||{});
+          return <article key={t.conversation+i}>
+            <div className="qaQuestion">{t.summary||t.intent}</div>
+            <strong className="qaBy"><Sparkles size={15}/>Quiet AI</strong>
+            <p>{current?t.answer?.split("**").map((part,j)=>j%2?<strong key={j}>{part}</strong>:part):"The workspace has changed. Ask again for a current answer."}</p>
+            {current&&columns.length>0&&<div className="qaData" role="region" aria-label="Answer data" tabIndex={0}><table>
+              <thead><tr>{columns.map(k=><th key={k}>{k}</th>)}</tr></thead>
+              <tbody>{t.table!.map((row,j)=><tr key={j}>{columns.map(k=><td key={k} data-label={k}>{String(row[k]??"—")}</td>)}</tr>)}</tbody>
+            </table></div>}
+            {current&&t.guidance&&<div className="qaAdvice">{t.guidance}</div>}
+            <div className="qaSource"><details><summary>Decision source</summary>AMP revision {t.revision} · Meko conversation {t.conversation}</details>
+              {current&&<button aria-label="Copy answer" title="Copy answer" onClick={()=>copy(t,i)}>{copied===i?<Check size={16}/>:<Copy size={16}/>}</button>}</div>
+            {t.suggestion&&i===turns.length-1&&current&&<button className="pill" disabled={locked||busy} onClick={()=>{
+              box.current?.close();review(t.suggestion!.action,t.suggestion!.account)
+            }}>Review {t.suggestion.action} {t.suggestion.account}</button>}
+          </article>;
+        })}
+        {busy&&<><div className="qaQuestion">{pending}</div><div className="qaSnapshot">
+          <small>Current workspace · revision {revision}</small>
+          <div>{selected?selected.account+" · "+(selected.decision||selected.ticket||selected.owner||selected.consent):rows.length+" accounts in this view"}</div>
+        </div>
+        {facts&&<p>{facts.replaceAll("**","")}</p>}
+        {draft&&<div className="qaAdvice">{draft}<span aria-hidden="true"> ▍</span></div>}
+        <p role="status" className="qaThinking">{phase}… <span aria-hidden="true">{seconds}s</span></p>
+        {seconds>=15&&<small>Meko is still processing your request. You can close this panel and keep working.</small>}</>}
         {error&&<p role="alert">{error}</p>}<div ref={end}/>
       </section>
       <footer>
@@ -67,10 +144,10 @@ export function QuietAI({role,query,accounts,revision,locked,review}:Props){
         </select>
         <div className="chipRow">{prompts.map(q=><button className="chipBtn" disabled={busy} key={q} onClick={()=>send(q)}>{q}</button>)}</div>
         <form onSubmit={e=>{e.preventDefault();void send(input)}}>
-          <input aria-label="Ask Quiet AI" maxLength={600} placeholder="Ask about this workspace…" value={input} disabled={busy} onChange={e=>edit(e.target.value)}/>
-          <button aria-label="Send question" disabled={busy||input.trim().length<2}><ArrowUp/></button>
+          <textarea ref={editor} rows={2} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(input)}}} aria-label="Ask Quiet AI" maxLength={600} placeholder="Ask about this workspace…" value={input} disabled={busy} onChange={e=>edit(e.target.value)}/>
+          {busy?<button aria-label="Stop waiting" type="button" onClick={()=>request.current?.abort()}><Square size={16}/></button>:<button aria-label="Send question" disabled={input.trim().length<2}><ArrowUp/></button>}
         </form>
-        <small>Only topic summaries persist. Keep personal details out of chat.</small>
+        <small>Topics and guidance are saved. Keep personal details out of chat.</small>
       </footer>
     </dialog>
   </>

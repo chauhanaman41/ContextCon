@@ -143,6 +143,9 @@ async function proxyRequest(
   headers.set("Authorization", `Bearer ${authResult.token}`);
   headers.set("Origin", primaryOrigin);
 
+  const streaming = path.join("/")==="workspace/quiet" && request.method==="POST" &&
+    request.headers.get("accept")==="application/x-ndjson";
+  if(streaming)headers.set("Accept","application/x-ndjson");
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
   const idemKey = request.headers.get("idempotency-key");
@@ -163,6 +166,12 @@ async function proxyRequest(
       body,
       cache: "no-store",
     });
+    if(streaming && upstream.headers.get("content-type")?.startsWith("application/x-ndjson")){
+      return new NextResponse(upstream.body,{status:upstream.status,headers:{
+        "Content-Type":"application/x-ndjson","Cache-Control":"private, no-store, no-transform",
+        "X-Accel-Buffering":"no"
+      }});
+    }
     const text = await upstream.text();
     return new NextResponse(text, {
       status: upstream.status,

@@ -128,23 +128,62 @@ class Team:
             redacted_summary=json.dumps(details),metadata={"kind":"planning"})
         self.traces.append({"agent":agent,**details})
 
-    async def choose(self,agent,context,options,*,writer=False):
-        prompt,digest = load_prompt_version("compose" if writer else agent)
+    async def choose(self,agent,context,options,*,writer=False,emit=None):
+        prompt,digest = load_prompt_version("compose" if writer else agent, "v2" if agent=="quiet" else "v1")
         payload,ref = await self.exchange("analytics" if agent=="quiet" else agent,agent,{"prompt":prompt,"context":context,"options":options})
         def validate(answer):
             if not isinstance(answer,dict) or answer.get("choice") not in options:
                 raise ValueError("Choose exactly one supplied option")
             if writer:
                 return validate_copy(answer,context["policy"])
+            if agent=="quiet":
+                guidance=answer.get("guidance","")
+                if not isinstance(guidance,str) or len(guidance)>420:
+                    raise ValueError("Expected short guidance")
+                import re
+                if re.search(r"[0-9@<>]|https?:|www[.]|\b(?:sent|deleted|updated|saved|approved by me)\b",guidance,re.I):
+                    guidance=""
+                return {"choice":answer["choice"],"guidance":guidance.strip()}
             return answer["choice"]
+        previous = ""
+        def partial(raw):
+            from pydantic_core import from_json
+            nonlocal previous
+            try:
+                draft = from_json(raw, allow_partial="trailing-strings") if raw else {}
+                if not isinstance(draft,dict) or not isinstance(draft.get("guidance"),str):
+                    if not raw and previous:
+                        emit("reset", "")
+                        previous=""
+                    return
+                candidate=validate({"choice":options[0],"guidance":draft["guidance"]})["guidance"]
+                # Hold incomplete words back. A later invalid fragment clears the draft.
+                if candidate and not draft["guidance"].endswith((" ",".","!","?")):
+                    candidate=candidate.rpartition(" ")[0]
+                if not candidate.startswith(previous):
+                    emit("reset","")
+                    previous=""
+                if candidate!=previous:
+                    emit("delta",candidate[len(previous):])
+                    previous=candidate
+            except ValueError:
+                return
+        if emit:
+            emit("phase","Writing a reply")
         async def invoke():
             return await self.service.model.generate_validated_json(system_prompt=payload["prompt"],
                 user_prompt=json.dumps({k:payload[k] for k in ("context","options")}),validator=validate,
-                extra_secrets=self.service.cfg.secret_values())
+                extra_secrets=self.service.cfg.secret_values(),
+                **({"on_partial":partial} if emit and agent=="quiet" else {}))
         result = await self.service.journal.inference(agent,digest,ref.local_sha256,self.service.cfg.model_id,invoke)
+        if emit:
+            emit("phase","Verifying the reply and saving its source")
         await self.owner.track_token_usage(conversation_id=self.conv,model_id=result.model_id,
             input_tokens=result.input_tokens,output_tokens=result.output_tokens,
             metadata={"agent_id":agent+"-"+ref.local_sha256[:12]})
+        if agent=="quiet" and result.valid:
+            await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed["choice"]})
+            return result.parsed
         if writer and result.valid:
             await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed["choice"],
                                      "copy_hash":sha256_canonical(result.parsed["messages"])})

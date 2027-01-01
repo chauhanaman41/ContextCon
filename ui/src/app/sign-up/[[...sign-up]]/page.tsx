@@ -1,14 +1,12 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { SignUp } from "@clerk/nextjs";
-import { Valley } from "@/components/valley";
 import { Wordmark } from "@/components/site-nav";
 
 export default function SignUpPage() {
   return (
     <div className="welcome">
       <aside className="welcomeArt">
-        <Valley />
         <Wordmark />
         <h1>
           Your team,
