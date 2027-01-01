@@ -1,6 +1,7 @@
 """Independent AMP checkpoints survive rollback of the enclosing campaign transaction."""
 from dataclasses import asdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from src.services.turn_control import Stopped
 from psycopg.types.json import Jsonb
 
 from src.adapters.meko.adapter import ToolCallResult
@@ -52,9 +53,9 @@ class Journal:
         self._turn_connection = None
 
     @contextmanager
-    def reuse_writer(self):
+    def reuse_writer(self, writer=None):
         # Keep session advisory locks scoped to this turn and release by closing.
-        with self.db.connection("app_rw") as conn:
+        with (nullcontext(writer) if writer is not None else self.db.connection("app_rw")) as conn:
             self._turn_connection = conn
             try:
                 yield
@@ -115,8 +116,14 @@ class Journal:
     async def inference(self, agent, prompt_hash, context_hash, model, invoke):
         from src.agents.llm import ModelCallResult
         async def generate():
-            response = asdict(await invoke())
+            try:
+                response = asdict(await invoke())
+            except Stopped:
+                # A cancelled request is terminal. Do not invent a provider usage count.
+                return {"cancelled":True,"usage":"unavailable"}
             response["redacted_error"] = None
             return response
         saved = await self.once("inference", [agent,prompt_hash,context_hash,model],generate)
+        if saved.get("cancelled"):
+            raise Stopped()
         return ModelCallResult(**saved)

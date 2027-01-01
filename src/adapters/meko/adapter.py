@@ -710,6 +710,9 @@ class RestrictedMekoAdapter:
         self._raw_datapack_id = settings.meko_raw_datapack_id
         self._conversation_id = conversation_id
 
+    def reuse_session(self):
+        return self._transport.reuse()
+
     def set_conversation_id(self, conversation_id: str) -> None:
         self._conversation_id = conversation_id
 

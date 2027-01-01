@@ -161,6 +161,7 @@ async function proxyRequest(
       return await workspacePost(targetUrl, headers, body ?? "");
     }
     const upstream = await fetch(targetUrl, {
+      ...(streaming?{signal:request.signal}:{}),
       method: request.method,
       headers,
       body,

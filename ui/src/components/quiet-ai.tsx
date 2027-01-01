@@ -22,10 +22,34 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
     return ()=>clearInterval(timer);
   },[busy]);
   const [phase,progress]=useState("Connecting"),[draft,write]=useState(""),[facts,preview]=useState("");
-  const request=useRef<AbortController|null>(null);
+  const request=useRef<{controller:AbortController;key:string}|null>(null);
+  const [stopping,stopState]=useState(false),[notice,announce]=useState("");
+  const cancelUrl="/api/proxy/workspace/quiet/cancel"+query+(query?"&":"?")+"role="+encodeURIComponent(role);
+  async function stop(unmount=false){
+    const current=request.current;
+    if(!current)return;
+    if(!unmount)stopState(true);
+    try{
+      const r=await fetch(cancelUrl,{method:"POST",headers:{"Idempotency-Key":current.key},keepalive:true});
+      const {status}=await r.json();
+      if(request.current!==current)return;
+      if(!r.ok)throw Error();
+      if(status==="finished"){
+        if(!unmount)announce("Generation finished before the stop request arrived.");
+        return;
+      }
+      if(!unmount)announce(status==="prevented"?"Stopped before generation.":"Generation stopped.");
+      current.controller.abort();
+    }catch{
+      if(request.current===current){
+        current.controller.abort();
+        if(!unmount)fail("Disconnected. The server could not confirm cancellation.");
+      }
+    }finally{if(!unmount&&request.current===current)stopState(false)}
+  }
   const [pending,ask]=useState(""),[copied,mark]=useState(-1);
   const editor=useRef<HTMLTextAreaElement>(null);
-  useEffect(()=>()=>request.current?.abort(),[]);
+  useEffect(()=>()=>{void stop(true)},[cancelUrl]);
   const endpoint="/api/proxy/workspace/quiet"+query;
   useEffect(()=>{
     if(!open)return;
@@ -43,7 +67,8 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
     const target=question.trim().toLowerCase()==="list eligible accounts"?"":mentioned.length===1?mentioned[0].account:account;
     if(target!==account)pick(target);
     const controller=new AbortController();
-    request.current=controller;
+    const key=crypto.randomUUID();
+    request.current={controller,key};announce("");stopState(false);
     performance.clearMarks("quiet-start");
     performance.clearMarks("quiet-facts");
     performance.clearMarks("quiet-delta");
@@ -52,7 +77,7 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
     progress("Connecting");preview("");write("");
     wait(true);ask(question);fail("");edit("");
     try{
-      const r=await fetch(endpoint,{signal:controller.signal,method:"POST",headers:{Accept:"application/x-ndjson","Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
+      const r=await fetch(endpoint,{signal:controller.signal,method:"POST",headers:{Accept:"application/x-ndjson","Content-Type":"application/json","Idempotency-Key":key},
         body:JSON.stringify({role,account:target,question})});
       if(!r.ok){
         const error=await r.json();
@@ -70,6 +95,10 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
         for(const line of lines){
           if(!line.trim())continue;
           const {type,value}=JSON.parse(line);
+          if(type==="cancelled"){
+            announce(value==="prevented"?"Stopped before generation.":"Generation stopped.");
+            edit(question);return;
+          }
           if(type==="error")throw Error(value);
           if(type==="phase")progress(value);
           if(type==="facts"&&value.revision===revision){
@@ -136,6 +165,7 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
         {draft&&<div className="qaAdvice">{draft}<span aria-hidden="true"> ▍</span></div>}
         <p role="status" className="qaThinking">{phase}… <span aria-hidden="true">{seconds}s</span></p>
         {seconds>=15&&<small>Meko is still processing your request. You can close this panel and keep working.</small>}</>}
+        {notice&&<p role="status">{notice}</p>}
         {error&&<p role="alert">{error}</p>}<div ref={end}/>
       </section>
       <footer>
@@ -145,7 +175,7 @@ export function QuietAI({role,query,rows,revision,locked,review}:Props){
         <div className="chipRow">{prompts.map(q=><button className="chipBtn" disabled={busy} key={q} onClick={()=>send(q)}>{q}</button>)}</div>
         <form onSubmit={e=>{e.preventDefault();void send(input)}}>
           <textarea ref={editor} rows={2} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(input)}}} aria-label="Ask Quiet AI" maxLength={600} placeholder="Ask about this workspace…" value={input} disabled={busy} onChange={e=>edit(e.target.value)}/>
-          {busy?<button aria-label="Stop waiting" type="button" onClick={()=>request.current?.abort()}><Square size={16}/></button>:<button aria-label="Send question" disabled={input.trim().length<2}><ArrowUp/></button>}
+          {busy?<button aria-label="Stop generating" title="Stop generating" disabled={stopping} type="button" onClick={()=>void stop()}><Square size={16}/></button>:<button aria-label="Send question" disabled={input.trim().length<2}><ArrowUp/></button>}
         </form>
         <small>Topics and guidance are saved. Keep personal details out of chat.</small>
       </footer>

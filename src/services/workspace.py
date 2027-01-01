@@ -117,10 +117,25 @@ class Team:
         return self.service.reader_for(agent,self.conv,required=True)
 
     async def exchange(self, agent, name, data):
-        receipt = await self.owner.artifact_put_json(datapack="ops",filename=name+".json",payload=data)
-        digest = receipt.local_sha256
-        raw = await self.reader(agent).artifact_get_authorized(datapack="ops",
-            remote_key=receipt.remote_content_hash,expected_local_sha256=digest,authorized_trace_hashes={digest})
+        reader = self.reader(agent)
+        async def upload():
+            return await self.owner.artifact_put_json(datapack="ops",filename=name+".json",payload=data)
+
+        async def fetch(receipt):
+            digest = receipt.local_sha256
+            return await reader.artifact_get_authorized(datapack="ops",
+                remote_key=receipt.remote_content_hash,expected_local_sha256=digest,authorized_trace_hashes={digest})
+
+        if name == "quiet":
+            # Establish the restricted connection while the owner publishes the turn.
+            async with asyncio.TaskGroup() as group:
+                upload_task = group.create_task(upload())
+                async with reader.reuse_session():
+                    receipt = await upload_task
+                    raw = await fetch(receipt)
+        else:
+            receipt = await upload()
+            raw = await fetch(receipt)
         return json.loads(raw),receipt
 
     async def record(self,agent,details):
@@ -128,7 +143,7 @@ class Team:
             redacted_summary=json.dumps(details),metadata={"kind":"planning"})
         self.traces.append({"agent":agent,**details})
 
-    async def choose(self,agent,context,options,*,writer=False,emit=None):
+    async def choose(self,agent,context,options,*,writer=False,emit=None,control=None):
         prompt,digest = load_prompt_version("compose" if writer else agent, "v2" if agent=="quiet" else "v1")
         payload,ref = await self.exchange("analytics" if agent=="quiet" else agent,agent,{"prompt":prompt,"context":context,"options":options})
         def validate(answer):
@@ -168,13 +183,17 @@ class Team:
                     previous=candidate
             except ValueError:
                 return
-        if emit:
-            emit("phase","Writing a reply")
-        async def invoke():
+        async def generate():
+            if emit:
+                emit("phase","Writing a reply")
             return await self.service.model.generate_validated_json(system_prompt=payload["prompt"],
                 user_prompt=json.dumps({k:payload[k] for k in ("context","options")}),validator=validate,
                 extra_secrets=self.service.cfg.secret_values(),
                 **({"on_partial":partial} if emit and agent=="quiet" else {}))
+        async def invoke():
+            return await control.generate(generate) if control else await generate()
+        if control:
+            control.check()
         result = await self.service.journal.inference(agent,digest,ref.local_sha256,self.service.cfg.model_id,invoke)
         if emit:
             emit("phase","Verifying the reply and saving its source")
@@ -431,7 +450,7 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
             requested_workspace_id=requested_ws,
         )
 
-    def _execute_in_workspace(principal: Principal, role: Role, cmd=None, key=None, requested_ws: str | None = None):
+    def _execute_in_workspace(principal: Principal, role: Role, cmd=None, key=None, requested_ws: str | None = None, read_connection=None):
         if principal.is_operator and cfg.workspace_roles and (role not in cfg.workspace_roles or (cmd and cmd.action not in RIGHTS[role])):
             raise HTTPException(403,"You do not have permission for that workspace action.")
         if not cfg.holdout_hmac_secret or not base_tenant:
@@ -439,7 +458,10 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
         def seal(value):
             return hmac.digest(cfg.holdout_hmac_secret.encode(),value.encode(),"sha256").hex()
         try:
-            with db.connection("app_rw") as c:
+            from contextlib import nullcontext
+            if cmd and read_connection is not None:
+                raise ValueError("Shared connection only allowed for a workspace read")
+            with (nullcontext(read_connection) if read_connection is not None else db.connection("app_rw")) as c:
                 member = _resolve_membership(c, principal, requested_ws)
                 tenant = member.tenant_key
                 if not member.roles:

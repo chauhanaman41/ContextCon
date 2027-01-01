@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.canonical import sha256_canonical
 from src.domain.workspace import Role, RIGHTS
+from src.services.turn_control import Stopped, TurnControl
 from src.services.auth_workspace import enforce_rate_limit, RateLimitError
 
 # Never send free text, CRM identifiers or ticket data to shared Meko artifacts.
@@ -195,10 +196,31 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
             public.append(item)
         return {"turns":public}
 
+    active = {}
+
+    @app.post("/api/v1/workspace/quiet/cancel")
+    async def cancel(role:Role,workspace_id:str|None=None,actor=Depends(principal_dep),key:str=Depends(idem)):
+        # The stop request may reach Render before the original Vercel invocation.
+        identity=(actor.user_id,workspace_id,role,key)
+        for _ in range(20):
+            turn=active.get(identity)
+            if turn:
+                state=turn.stop()
+                if state=="interrupted" and not await asyncio.to_thread(turn.closed.wait,5):
+                    raise HTTPException(503,"Unable to confirm provider stream closure.")
+                return {"status":state}
+            await asyncio.sleep(.05)
+        raise HTTPException(404,"No active turn for this session.")
+
     @app.post("/api/v1/workspace/quiet")
     async def ask(request:Request,body:Question,workspace_id:str|None=None,actor=Depends(principal_dep),key:str=Depends(idem)):
         if "application/x-ndjson" not in request.headers.get("accept",""):
-            return await run_in_threadpool(resolve,body,workspace_id,actor,key,None)
+            return await run_in_threadpool(resolve,body,workspace_id,actor,key,None,None)
+
+        identity=(actor.user_id,workspace_id,body.role,key)
+        if identity in active:
+            raise HTTPException(409,"This turn is already running.")
+        control=active[identity]=TurnControl()
 
         async def events():
             loop=asyncio.get_running_loop()
@@ -207,48 +229,62 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
                 loop.call_soon_threadsafe(queue.put_nowait,(kind,value))
             def work():
                 try:
-                    emit("done",resolve(body,workspace_id,actor,key,emit))
+                    emit("done",resolve(body,workspace_id,actor,key,emit,control))
+                except Stopped:
+                    emit("cancelled",control.stop())
                 except HTTPException as exc:
                     emit("error",exc.detail if isinstance(exc.detail,str) else "Check your workspace access.")
                 except Exception:
                     emit("error","Quiet AI could not complete this turn. Please retry.")
-            # Finish recording usage even when a browser stops listening.
+            # Only cancel inference. Let journal and remote receipt cleanup finish.
             task=asyncio.create_task(run_in_threadpool(work))
             app.state.quiet_tasks.add(task)
             task.add_done_callback(app.state.quiet_tasks.discard)
-            yield b'{"type":"phase","value":"Checking workspace access"}\n'
-            while True:
-                try:
-                    kind,value=await asyncio.wait_for(queue.get(),8)
-                except asyncio.TimeoutError:
-                    yield b'{"type":"heartbeat"}\n'
-                    continue
-                yield (json.dumps({"type":kind,"value":value})+"\n").encode()
-                if kind in ("done","error"):
-                    return
+            try:
+                yield b'{"type":"phase","value":"Checking workspace access"}\n'
+                while True:
+                    try:
+                        kind,value=await asyncio.wait_for(queue.get(),8)
+                    except asyncio.TimeoutError:
+                        yield b'{"type":"heartbeat"}\n'
+                        continue
+                    yield (json.dumps({"type":kind,"value":value})+"\n").encode()
+                    if kind in ("done","error","cancelled"):
+                        return
+            finally:
+                control.stop()
+                active.pop(identity,None)
         return StreamingResponse(events(),media_type="application/x-ndjson",
             headers={"Cache-Control":"private, no-store, no-transform","X-Accel-Buffering":"no"})
 
     app.state.quiet_tasks=set()
 
-    def resolve(body,workspace_id,actor,key,emit):
-        data=execute(actor,body.role,requested_ws=workspace_id)
+    def resolve(body,workspace_id,actor,key,emit,control):
+        with db.connection("app_rw") as c:
+            return resolve_turn(body,workspace_id,actor,key,emit,control,c)
+
+    def resolve_turn(body,workspace_id,actor,key,emit,control,c):
+        if control:
+            control.check()
+        data=execute(actor,body.role,requested_ws=workspace_id,read_connection=c)
         tenant=scope(data,actor,body.role)
         op=sha256_canonical([tenant,key])
         digest=seal(tenant+body.model_dump_json())
-        with db.connection("app_rw") as c:
-            turns=read(c,tenant)
-            old=next((t for t in turns if t["op"]==op),None)
-            if old and (old["digest"]!=digest or old["revision"]!=data["revision"]):
-                raise HTTPException(409,"This question changed. Ask again.")
-            account,options,payload=context(data,body,turns)
-            if not old:
-                try:
-                    enforce_rate_limit(c,workspace_id=data["workspace_id"],user_id=actor.user_id,
-                        action="quiet",plan_limit_per_hour=cfg.plan_rate_limit_per_hour,
-                        mutation_limit_per_minute=cfg.mutation_rate_limit_per_minute)
-                except RateLimitError as exc:
-                    raise HTTPException(429,str(exc)) from exc
+        turns=read(c,tenant)
+        old=next((t for t in turns if t["op"]==op),None)
+        if old and (old["digest"]!=digest or old["revision"]!=data["revision"]):
+            raise HTTPException(409,"This question changed. Ask again.")
+        account,options,payload=context(data,body,turns)
+        if not old:
+            try:
+                enforce_rate_limit(c,workspace_id=data["workspace_id"],user_id=actor.user_id,
+                    action="quiet",plan_limit_per_hour=cfg.plan_rate_limit_per_hour,
+                    mutation_limit_per_minute=cfg.mutation_rate_limit_per_minute)
+            except RateLimitError as exc:
+                raise HTTPException(429,str(exc)) from exc
+        c.commit()
+        if control:
+            control.check()
         if not old:
             if emit:
                 if len(options)==1 and options[0] in {"profile","history","summary","lessons"}:
@@ -259,26 +295,31 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
             async def run():
                 journal=team.service.journal
                 async with journal.transport.reuse():
-                    with journal.reuse_writer():
+                    with journal.reuse_writer(c):
+                        if control:
+                            control.check()
                         await team.start()
-                        return await team.choose("quiet",payload,options,emit=emit)
+                        if control:
+                            control.check()
+                        return await team.choose("quiet",payload,options,emit=emit,control=control)
             try:
                 response=asyncio.run(run())
                 intent=response["choice"]
             except Exception as exc:
+                if control:
+                    control.check()
                 raise HTTPException(503,"Quiet AI could not verify its Meko response. Retry later.") from exc
-            latest=execute(actor,body.role,requested_ws=data["workspace_id"])
+            latest=execute(actor,body.role,requested_ws=data["workspace_id"],read_connection=c)
             if latest["revision"]!=data["revision"]:
                 raise HTTPException(409,"Workspace changed. Refresh before asking again.")
             old={"guidance":response["guidance"],"ref":seal(tenant+":"+account) if account else None,"op":op,"digest":digest,"intent":intent,"revision":data["revision"],
                  "at":datetime.now(timezone.utc).isoformat(),"conversation":team.conv,
                  "summary":" ".join(payload["words"][:20])}
-            with db.connection("app_rw") as c:
-                c.execute("INSERT INTO qh_control.crm_workspace(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
-                current=read(c,tenant,True)
-                if not any(t["op"]==op for t in current):
-                    c.execute("UPDATE qh_control.crm_workspace SET state=%s,revision=revision+1 WHERE tenant=%s",
-                              (Jsonb({"turns":(current+[old])[-40:]}),tenant))
+            c.execute("INSERT INTO qh_control.crm_workspace(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
+            current=read(c,tenant,True)
+            if not any(t["op"]==op for t in current):
+                c.execute("UPDATE qh_control.crm_workspace SET state=%s,revision=revision+1 WHERE tenant=%s",
+                          (Jsonb({"turns":(current+[old])[-40:]}),tenant))
         _,suggestion=answer(data,body.role,old["intent"],account)
         public={k:old[k] for k in ("intent","revision","at","summary","conversation")}
         return {**public,**render_turn(data,body.role,old,account),"suggestion":suggestion}

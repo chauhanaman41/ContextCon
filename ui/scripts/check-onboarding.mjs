@@ -235,6 +235,24 @@ try {
   if (process.argv.includes("--quiet")) {
     await page.getByRole("button",{name:"Open Quiet AI"}).click();
     await page.getByLabel("Account context").selectOption("AC103");
+    if(process.argv.includes("--cancel")){
+      for(const [phase,expected] of [["Reading shared context","prevented"],["Writing a reply","interrupted"]]){
+        await page.getByText("Explain this account",{exact:true}).click();
+        await expect(page.locator(".qaThinking")).toContainText(phase,{timeout:60000});
+        const cancel=page.waitForResponse(r=>r.url().includes("/workspace/quiet/cancel"));
+        await page.getByRole("button",{name:"Stop generating"}).click();
+        const response=await cancel;
+        assert.equal(response.status(),200);
+        const {status}=await response.json();
+        console.log("Stop result",phase,status);
+        assert.equal(status,expected);
+        await expect(page.locator(".qaThinking")).toHaveCount(0);
+        await expect(page.locator(".qaBox article")).toHaveCount(0);
+        const history=await page.request.get("/api/proxy/workspace/quiet?role=lifecycle");
+        assert.equal(history.status(),200);
+        assert.equal((await history.json()).turns.length,0);
+      }
+    }
     await page.getByText("Explain this account",{exact:true}).click();
     await expect(page.locator(".qaBox article p, .qaBox [role=alert]").last()).toBeVisible({timeout:240000});
     await expect(page.locator(".qaBox article p, .qaBox [role=alert]").last()).toContainText("Support hold");
