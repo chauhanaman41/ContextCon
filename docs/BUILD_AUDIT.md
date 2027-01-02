@@ -1,6 +1,97 @@
 # Quiet Hours implementation and live integration audit
 
-## Quiet AI actions and shared campaign memory
+## Twenty-seed workspace trial and live command audit
+
+[Hosted workspace](https://quiet-hours-self.vercel.app/tool) · [Owner monitoring](https://quiet-hours-self.vercel.app/status) · [Release changes](https://github.com/chauhanaman41/ContextCon/compare/9c54cd3...e0ffae6) · [Verified trial summary](evidence/full/summary.json)
+
+### What the evidence shows
+
+**1,370/5,257 (26.06%) with the second plan versus 1,171/5,257 (22.28%) repeating the original messages.** The pooled difference was +3.79 percentage points. The equal-weight seed mean was +3.80 points with a 95% paired seed bootstrap interval of +1.24 to +5.77 points. Of 20 seeds, 17 improved, 0 tied and 3 declined against simple repetition.
+
+**The stronger comparison matters.** Rotating the message for previous non-converters yielded 1,561/5,257 (29.69%). Against rotation the second plan averaged -3.62 points with a 95% paired seed bootstrap interval of -6.19 to -1.75 points. Reported outcomes are synthetic. The experiment does not support a blanket claim that this policy increases conversion.
+
+The hosted trial used 7,200 synthetic profiles over 40 cycles. 18 of 20 seeds approved an activation lesson. Of 4,316 changed decisions, 1,419 were deferrals and 2,897 changed the message. Cycle one had 1,491 activation conversions. Holdout conversions were 50 and 59 across 660 holdout assignments per cycle.
+
+| Seed | Activation N | C1 | C2 | Repeat | Rotate | Changed | Deferred | Lesson |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| [101](evidence/full/paired-101.json) | 261 | 86 | 74 | 58 | 79 | 201 | 70 | yes |
+| [102](evidence/full/paired-102.json) | 261 | 62 | 87 | 70 | 84 | 216 | 85 | yes |
+| [103](evidence/full/paired-103.json) | 260 | 73 | 80 | 70 | 85 | 209 | 79 | yes |
+| [104](evidence/full/paired-104.json) | 265 | 77 | 69 | 52 | 75 | 214 | 81 | yes |
+| [105](evidence/full/paired-105.json) | 265 | 60 | 81 | 63 | 89 | 221 | 88 | yes |
+| [106](evidence/full/paired-106.json) | 266 | 83 | 81 | 73 | 89 | 209 | 76 | yes |
+| [107](evidence/full/paired-107.json) | 260 | 76 | 71 | 53 | 70 | 208 | 78 | yes |
+| [108](evidence/full/paired-108.json) | 263 | 75 | 74 | 60 | 81 | 210 | 78 | yes |
+| [109](evidence/full/paired-109.json) | 265 | 69 | 28 | 61 | 86 | 265 | 0 | no |
+| [110](evidence/full/paired-110.json) | 260 | 68 | 73 | 56 | 82 | 209 | 79 | yes |
+| [111](evidence/full/paired-111.json) | 263 | 82 | 67 | 62 | 76 | 207 | 75 | yes |
+| [112](evidence/full/paired-112.json) | 267 | 78 | 65 | 56 | 71 | 214 | 80 | yes |
+| [113](evidence/full/paired-113.json) | 262 | 72 | 26 | 48 | 63 | 262 | 0 | no |
+| [114](evidence/full/paired-114.json) | 264 | 74 | 80 | 59 | 86 | 214 | 82 | yes |
+| [115](evidence/full/paired-115.json) | 262 | 79 | 63 | 38 | 62 | 203 | 72 | yes |
+| [116](evidence/full/paired-116.json) | 263 | 75 | 78 | 63 | 77 | 215 | 83 | yes |
+| [117](evidence/full/paired-117.json) | 262 | 72 | 63 | 50 | 76 | 210 | 79 | yes |
+| [118](evidence/full/paired-118.json) | 261 | 68 | 67 | 51 | 78 | 215 | 84 | yes |
+| [119](evidence/full/paired-119.json) | 263 | 84 | 73 | 56 | 75 | 203 | 71 | yes |
+| [120](evidence/full/paired-120.json) | 264 | 78 | 70 | 72 | 77 | 211 | 79 | yes |
+
+Each row uses 360 synthetic accounts, 338 eligible, with 33 held out across both stages. The paired denominator is activation only. Holdout counts cannot be directly compared with that subset. A deferred account stays in the denominator and gets its untreated conversion draw. Changes count different copy and deferrals. A change may also come from regeneration when no lesson qualified. The previous three-record pilot below is excluded from this evaluation.
+
+The hidden [response model](../ui/scripts/paired-model.mjs) gives matching length a large 38-point bonus, with an 82% tendency toward shorter messages in activation. It uses actual message length and the midpoint of the original pair, even for regenerated copy. Seed 109 approved no activation lesson and generated two longer messages. Its cycle-two outcome was 28 versus 61. The scoring model penalized both new messages for customers who preferred shorter copy. Seed 120 also lost despite applying a lesson. These outcomes remain in the results.
+
+The primary comparator freezes the first plan, avoiding a second stochastic model call. The exploratory rotation comparison was added after inspecting some results. It reuses the original pair, keeps the original copy for cycle-one converters and tries the other message for everyone else. It ignores what the lesson recommended. It is a diagnostic control, not a randomized field test. Neither comparison establishes the causal value of Meko. The seed bootstrap uses the project's Python Random(101) and linear percentile interpolation. It resamples whole paired seeds rather than individual accounts.
+
+All 20 records passed deterministic replay. The Meko analytics reader retrieved both operations artifacts and verified the canonical SHA-256 values. The record bundle was `1c7552bd184e7963ee6ed9edd0c7dee8253747cfe45ec120e02eb74f5be91a05` and the summary was `97d27a60a0806eb962bbfdec985dd01d6c1bade5b3f359690501b28386efff8c`.
+
+The runs span builds 9c54cd3, 8d90fc4 and e0ffae6. The scoring function and targeting rule were held fixed. Incomplete workspaces were retried after indexing failures, transient network errors and an interrupted test session. Only the first complete result per seed was kept. Provider output and workspace IDs vary on fresh runs. These intervals describe seed variation conditional on completed trials. They do not measure model variability or infrastructure reliability.
+
+The second plan made 1,419 fewer activation contacts than either comparator. Rotation produced 191 more conversions, at the cost of those additional contacts. This test does not price contact fatigue beyond its fixed simulated assumptions. No targeting rule was changed after observing the results.
+
+### Live roles and safety checks
+
+The browser used one temporary owner and five independently invited, single-role Clerk test identities in a fresh workspace. Each user submitted natural language, checked the review card, confirmed it and verified the persisted revision and effect. No revision changed at the review step. The suite checked the CSV download, typed deletion confirmation, account selection changes, privacy chat history and role boundaries. It forced two qualifying lesson candidates solely for branch coverage. These 162 test references are excluded from the benchmark.
+
+| Department | Commands confirmed | Unauthorized writes denied |
+| --- | --- | ---: |
+| Operations | Save policy, import snapshot | 13 |
+| Support | Place hold, resolve hold | 13 |
+| Sales | Protect, release | 13 |
+| Privacy | Opt out, delete | 13 |
+| Lifecycle | Plan, approve, export, record results, reject a lesson, approve a lesson, withdraw a lesson | 8 |
+
+**15/15 confirmed actions, 60/60 forbidden writes rejected and 5/5 non-owner monitor requests rejected** on both [8d90fc4](evidence/full/commands-8d90fc4.json) and [e0ffae6](evidence/full/commands-e0ffae6.json). The final [owner view](evidence/full/monitor-e0ffae6.json) reported 3 completed jobs, no failures or stalls, 5 model operations, 1,114 reported tokens, no missing usage and an estimated USD 0.000572 at list prices. Its job completion p95 was 42.6 seconds from only three jobs. Command elapsed times include browser interaction and verification reads. [Earlier monitor snapshot](evidence/full/monitor-8d90fc4.json).
+
+The final hosted checks confirmed a successful Vercel deployment and an authenticated Render monitoring endpoint. The production build and TypeScript checks passed along with 158 local tests. Earlier attempts included an invitation connection reset, a cold-start timeout and a missing proposal. Completed test runs removed the temporary Clerk identities. Cleanup of identities from the interrupted session could not be verified.
+
+### Fixes and remaining boundaries
+
+- Action requests now publish the server-selected proposal to Meko and check the restricted reader's artifact hash before presenting it. This eliminates a redundant model call. The mutation still requires a human. Chat feedback can match equivalent topic sets for permitted reads. Conflicting ratings abstain. It cannot override permissions or train a model on customer records.
+- The Meko lookup alternates the digest and exact promoted text after a miss, widening to 50 candidates. Every hit still requires the pinned digest. A restricted live search missed the approved seed 108 artifact in its top five and found it when widened. Rule errors inside grouped transport failures retain safe user-facing messages.
+- Startup allows two minutes with bounded retries for membership and status reads only. Authorization failures stop immediately. Owner-only metrics cover workspace jobs, receipt-backed token usage, published list price estimates and the application plan quota. [Google standard pricing](https://aistudio.google.com/docs/pricing) is a reference for estimating Gemini 3.5 Flash-Lite usage. Billing, provider outages and uptime monitoring outside the running app remain separate.
+- Chat history expires after 30 days or 40 turns. The AMP sweep runs at startup and hourly while the service is awake. It clears expired chat responses, masks older expired invite addresses and prunes rate events. Deletion purges linked account turns across recorded actors, including former members. The audit, tombstones, active CRM data and unresolved journal writes remain. Provider backups, existing artifacts and downstream files cannot be physically erased by this workflow. Live verification checked a recent sweep and immediate deletion. The 30-day boundary was tested with controlled timestamps.
+- The commissioned 20-seed **workspace** trial is separate from the historical 500-account E1–E4 lab with governance sweeps. Direct AMP access from the runner closed before TLS negotiation. The lab advance stopped before it could query its scenario registry. Hosted AMP worked. No access restrictions were weakened and no E1–E4 completion is inferred.
+- The connected Clerk project has development credentials only. [Clerk's Vercel deployment guide](https://clerk.com/docs/guides/development/deployment/vercel) requires a domain with DNS control for production. The shared Vercel address is unchanged. No real customer delivery or production identity certification is claimed.
+
+### Reproduce
+
+Run from ui with the configured development Clerk test keys and Chrome. These commands use live Meko, AMP and inference capacity. The full command preserves completed records under reports/full and resumes missing seeds. Use a clean output directory for a fresh independent trial.
+
+```sh
+node --env-file=.env.local scripts/paired-demo.mjs --confirm-live --hosted --full
+node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --matrix --boundaries --design
+```
+
+From the repository root, verify the checked-in records with Node 22+. After reviewing a new sample, copy its 20 completed files to docs/evidence/full before publishing. The publisher checks all assignments, uploads the records to Meko, retrieves them using the analytics identity and calculates and verifies the summary.
+
+```powershell
+node ui/scripts/verify-paired.mjs (Get-ChildItem docs/evidence/full/paired-*.json).FullName
+uv run python -m scripts.publish_paired --confirm-live --full
+uv run python -m pytest tests/unit tests/test_meko_contract.py tests/test_scaffold.py -o addopts="" -q
+npm --prefix ui run typecheck
+npm --prefix ui run build
+```
+
+## Historical three-seed pilot and earlier command audit
 
 [Live workspace](https://quiet-hours-self.vercel.app/tool) · [Command guide](QUIET_AI.md) · [Implementation changes](https://github.com/chauhanaman41/ContextCon/compare/c69b8cd...f71673e)
 

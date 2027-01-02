@@ -1,0 +1,17 @@
+{
+  "denials": 60,
+  "usage": {
+    "calls": 5,
+    "missing": 0,
+    "unpriced": 0,
+    "tokens": 1105,
+    "estimate_usd": "0.000549",
+    "jobs": 3,
+    "failures": 0,
+    "stalled": 0,
+    "p95_seconds": 62.30646199999998,
+    "plans": 1,
+    "hourly_limit": 6,
+    "last_sweep": "2027-01-02T10:11:38.108363+00:00"
+  }
+}

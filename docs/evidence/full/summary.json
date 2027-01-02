@@ -1,0 +1,152 @@
+{
+  "bootstrap_rate_difference": {
+    "ci_high": 0.057659,
+    "ci_low": 0.012428,
+    "conclusion_suppressed": false,
+    "expected_n": 20,
+    "label": "[Simulated]",
+    "mean": 0.037955,
+    "n_valid": 20,
+    "positive_seeds": 17,
+    "resamples": 1000,
+    "status": "OK"
+  },
+  "cohort": 7200,
+  "cycles": [
+    {
+      "activation": 5257,
+      "activationConversions": 1491,
+      "activation_deferred": 0,
+      "changed": 0,
+      "holdout": 660,
+      "holdoutConversions": 50,
+      "planned": 6100,
+      "repeatBaseline": 1491
+    },
+    {
+      "activation": 5257,
+      "activationConversions": 1370,
+      "activation_deferred": 1419,
+      "changed": 4316,
+      "holdout": 660,
+      "holdoutConversions": 59,
+      "planned": 4681,
+      "repeatBaseline": 1171
+    }
+  ],
+  "eligible": 6760,
+  "exploratory_rotate_nonconverters": {
+    "bootstrap_rate_difference": {
+      "ci_high": -0.017479,
+      "ci_low": -0.06189,
+      "conclusion_suppressed": false,
+      "expected_n": 20,
+      "label": "[Simulated]",
+      "mean": -0.036248,
+      "n_valid": 20,
+      "positive_seeds": 4,
+      "resamples": 1000,
+      "status": "OK"
+    },
+    "by_seed": [
+      {
+        "rotated": 79,
+        "seed": 101
+      },
+      {
+        "rotated": 84,
+        "seed": 102
+      },
+      {
+        "rotated": 85,
+        "seed": 103
+      },
+      {
+        "rotated": 75,
+        "seed": 104
+      },
+      {
+        "rotated": 89,
+        "seed": 105
+      },
+      {
+        "rotated": 89,
+        "seed": 106
+      },
+      {
+        "rotated": 70,
+        "seed": 107
+      },
+      {
+        "rotated": 81,
+        "seed": 108
+      },
+      {
+        "rotated": 86,
+        "seed": 109
+      },
+      {
+        "rotated": 82,
+        "seed": 110
+      },
+      {
+        "rotated": 76,
+        "seed": 111
+      },
+      {
+        "rotated": 71,
+        "seed": 112
+      },
+      {
+        "rotated": 63,
+        "seed": 113
+      },
+      {
+        "rotated": 86,
+        "seed": 114
+      },
+      {
+        "rotated": 62,
+        "seed": 115
+      },
+      {
+        "rotated": 77,
+        "seed": 116
+      },
+      {
+        "rotated": 76,
+        "seed": 117
+      },
+      {
+        "rotated": 78,
+        "seed": 118
+      },
+      {
+        "rotated": 75,
+        "seed": 119
+      },
+      {
+        "rotated": 77,
+        "seed": 120
+      }
+    ],
+    "conversions": 1561
+  },
+  "leave_one_seed_out_range": [
+    0.03493060586156081,
+    0.04650682424129959
+  ],
+  "negative_seeds": [
+    109,
+    113,
+    120
+  ],
+  "records_sha256": "1c7552bd184e7963ee6ed9edd0c7dee8253747cfe45ec120e02eb74f5be91a05",
+  "seed_range": [
+    101,
+    120
+  ],
+  "synthetic": true,
+  "ties": 0,
+  "with_approved_activation_lesson": 18
+}

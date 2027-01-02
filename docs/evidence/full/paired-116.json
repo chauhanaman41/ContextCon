@@ -1,0 +1,119 @@
+{
+  "seed": 116,
+  "cohort": 360,
+  "eligible": 338,
+  "cycles": [
+    {
+      "cycle": 1,
+      "activation": 263,
+      "planned": 305,
+      "withheld": 0,
+      "holdout": 33,
+      "holdoutConversions": 1,
+      "activationConversions": 75,
+      "repeatBaseline": 75,
+      "changed": 0,
+      "activationEvidence": {
+        "arms": [
+          {
+            "n": 132,
+            "wins": 27,
+            "variant": 0,
+            "interval": [
+              0.14455505203887561,
+              0.2812467641941487
+            ]
+          },
+          {
+            "n": 131,
+            "wins": 48,
+            "variant": 1,
+            "interval": [
+              0.2888025121130491,
+              0.4516336737524404
+            ]
+          }
+        ],
+        "status": "pending",
+        "winner": 1
+      },
+      "approved": [
+        "activation"
+      ],
+      "assignment": "-00111111--1110111000010111100--100110000-01-01-10010-001011111110001-1000010---00-0101001-100-11000-01001--011-001-0111110-10-1-010011100111-01001-01000111011-00---010001110000111-100-100-1101011110000111-101100-01100-0000011000110-00-0110110111-0001-0101000001010-1011111110-1110--1101-1-111001010-1011000000",
+      "variants": [
+        "Welcome, {{first_name}}. Finish setting up your workspace.",
+        "{{first_name}}, pick up where you left off in setup."
+      ],
+      "priority": "activation",
+      "reason": null,
+      "memory": [
+        {
+          "agent": "context",
+          "digest": "ad5c2fa61dfb7c6bc6b928db93aebbfc5252af64012182a9171128443589fdca"
+        }
+      ],
+      "templates": [
+        "Welcome, {{first_name}}. Finish setting up your workspace.",
+        "{{first_name}}, pick up where you left off in setup."
+      ]
+    },
+    {
+      "cycle": 2,
+      "activation": 263,
+      "planned": 222,
+      "withheld": 83,
+      "holdout": 33,
+      "holdoutConversions": 6,
+      "activationConversions": 78,
+      "repeatBaseline": 63,
+      "changed": 215,
+      "activationEvidence": {
+        "arms": [
+          {
+            "n": 0,
+            "wins": 0,
+            "variant": 0,
+            "interval": null
+          },
+          {
+            "n": 180,
+            "wins": 68,
+            "variant": 1,
+            "interval": [
+              0.3102002342705114,
+              0.45046329346205843
+            ]
+          }
+        ],
+        "status": "insufficient",
+        "winner": null
+      },
+      "approved": [],
+      "assignment": "-11xx1x11--1xx1xx11111111xxx11--x11xx1111-1x-1x-x1111-111111xxxx1111x-x1111x1---11-1x1x11x-x11-x1111-11111--11x-11x-1xxxx11-x1-1-1x11xx1111xx-1111x-11111x1x1xx-11---1111111x1111xx1-x11-x11-xx1111x1x1111xxx-x11x11-1x111-111111x111xx1-11-1x111x1x1x-111x-111x111111111-x1xxxxxx11-xxx1--1x11-x-1x1111111-x111111111",
+      "variants": [
+        null,
+        "{{first_name}}, pick up where you left off in setup."
+      ],
+      "priority": "activation",
+      "reason": "Approved evidence prioritizes activation (agent proposed activation). Deferred 83 recent non-converters for seven days to avoid repeating the same copy.",
+      "memory": [
+        {
+          "agent": "context",
+          "digest": "61a97fe1024293dea4b7b45bf0a3172f35608920875588c36a3b13e184392eb1"
+        },
+        {
+          "agent": "targeting",
+          "digest": "eb0eede6ed61559b02c386da66d448a74b24291df7f7442b0d8106a681d5564d"
+        },
+        {
+          "agent": "copy",
+          "digest": "eb0eede6ed61559b02c386da66d448a74b24291df7f7442b0d8106a681d5564d"
+        }
+      ],
+      "templates": [
+        "{{first_name}}, pick up where you left off in setup."
+      ]
+    }
+  ]
+}

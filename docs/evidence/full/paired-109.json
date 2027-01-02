@@ -1,0 +1,113 @@
+{
+  "seed": 109,
+  "cohort": 360,
+  "eligible": 338,
+  "cycles": [
+    {
+      "cycle": 1,
+      "activation": 265,
+      "planned": 305,
+      "withheld": 0,
+      "holdout": 33,
+      "holdoutConversions": 6,
+      "activationConversions": 69,
+      "repeatBaseline": 69,
+      "changed": 0,
+      "activationEvidence": {
+        "arms": [
+          {
+            "n": 133,
+            "wins": 26,
+            "variant": 0,
+            "interval": [
+              0.13704293942095672,
+              0.27103179808576633
+            ]
+          },
+          {
+            "n": 132,
+            "wins": 43,
+            "variant": 1,
+            "interval": [
+              0.2517187813444382,
+              0.40965152053657605
+            ]
+          }
+        ],
+        "status": "insufficient",
+        "winner": null
+      },
+      "approved": [],
+      "assignment": "--111101001-1110-01101010010-100110111000-11111--0001-11-100-1-01011-000-011010111-0000000-010-10110001010-0001-000-0-00010-11101101010111100-00001011000101100--111-0111010000101-011001111-0110-10100011100-1010-1-0001101-0-000100000110---011111-0-01-111-00101011101-0010001011001111-1011-001101110000101011-110",
+      "variants": [
+        "Welcome, {{first_name}}. Finish setting up your workspace.",
+        "{{first_name}}, pick up where you left off in setup."
+      ],
+      "priority": "activation",
+      "reason": null,
+      "memory": [
+        {
+          "agent": "context",
+          "digest": "9002a4a9c0755952d429e4db3b53434738310188284db991b684368aa37aa5e3"
+        }
+      ],
+      "templates": [
+        "{{first_name}}, pick up where you left off in setup.",
+        "Welcome, {{first_name}}. Finish setting up your workspace."
+      ]
+    },
+    {
+      "cycle": 2,
+      "activation": 265,
+      "planned": 305,
+      "withheld": 0,
+      "holdout": 33,
+      "holdoutConversions": 0,
+      "activationConversions": 28,
+      "repeatBaseline": 61,
+      "changed": 265,
+      "activationEvidence": {
+        "arms": [
+          {
+            "n": 133,
+            "wins": 15,
+            "variant": 0,
+            "interval": [
+              0.06954841785435961,
+              0.17775649527147344
+            ]
+          },
+          {
+            "n": 132,
+            "wins": 13,
+            "variant": 1,
+            "interval": [
+              0.058460823028404656,
+              0.1612185682626284
+            ]
+          }
+        ],
+        "status": "insufficient",
+        "winner": null
+      },
+      "approved": [],
+      "assignment": "--101110111-1100-00111110000-100100000110-01101--0010-00-011-1-00011-000-111111111-1001011-110-01010100100-0100-100-1-01101-00011001110110011-11100001011100001--111-1010101000110-000101101-0011-00101001001-0000-0-1111001-0-111011110100---010101-1-00-111-01100110100-0101000001111101-1111-001000000000110011-110",
+      "variants": [
+        "Welcome back, {{first_name}}. Let us continue setting up your workspace together.",
+        "{{first_name}}, pick up right where you left off in your setup journey."
+      ],
+      "priority": "activation",
+      "reason": null,
+      "memory": [
+        {
+          "agent": "context",
+          "digest": "eee64ad6e9e61f19cd00124b7bb3ef412740ceb5bcc753f7e9a42503595a355b"
+        }
+      ],
+      "templates": [
+        "{{first_name}}, pick up right where you left off in your setup journey.",
+        "Welcome back, {{first_name}}. Let us continue setting up your workspace together."
+      ]
+    }
+  ]
+}

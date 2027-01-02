@@ -1,0 +1,92 @@
+[
+  {
+    "role": "operations",
+    "action": "policy",
+    "revision": 1,
+    "elapsedMs": 5489
+  },
+  {
+    "role": "operations",
+    "action": "import",
+    "revision": 2,
+    "elapsedMs": 4870
+  },
+  {
+    "role": "support",
+    "action": "hold",
+    "revision": 3,
+    "elapsedMs": 6415
+  },
+  {
+    "role": "support",
+    "action": "resolve",
+    "revision": 4,
+    "elapsedMs": 5791
+  },
+  {
+    "role": "sales",
+    "action": "protect",
+    "revision": 5,
+    "elapsedMs": 6103
+  },
+  {
+    "role": "sales",
+    "action": "release",
+    "revision": 6,
+    "elapsedMs": 4234
+  },
+  {
+    "role": "privacy",
+    "action": "optout",
+    "revision": 7,
+    "elapsedMs": 6462
+  },
+  {
+    "role": "privacy",
+    "action": "delete",
+    "revision": 8,
+    "elapsedMs": 4518
+  },
+  {
+    "role": "lifecycle",
+    "action": "plan",
+    "revision": 9,
+    "elapsedMs": 55358
+  },
+  {
+    "role": "lifecycle",
+    "action": "approve",
+    "revision": 10,
+    "elapsedMs": 4875
+  },
+  {
+    "role": "lifecycle",
+    "action": "export",
+    "revision": 11,
+    "elapsedMs": 5029
+  },
+  {
+    "role": "lifecycle",
+    "action": "results",
+    "revision": 12,
+    "elapsedMs": 14102
+  },
+  {
+    "role": "lifecycle",
+    "action": "reject",
+    "revision": 13,
+    "elapsedMs": 4907
+  },
+  {
+    "role": "lifecycle",
+    "action": "accept",
+    "revision": 14,
+    "elapsedMs": 16816
+  },
+  {
+    "role": "lifecycle",
+    "action": "withdraw",
+    "revision": 15,
+    "elapsedMs": 5264
+  }
+]
