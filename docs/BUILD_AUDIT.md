@@ -1,5 +1,68 @@
 # Quiet Hours implementation and live integration audit
 
+## Quiet AI actions and shared campaign memory
+
+[Live workspace](https://quiet-hours-self.vercel.app/tool) · [Command guide](QUIET_AI.md) · [Implementation changes](https://github.com/chauhanaman41/ContextCon/compare/c69b8cd...f71673e)
+
+**What changed for a user**
+
+Ask "List urgent tickets", choose an account, ask "Place a support hold" and check the account on the review card. Nothing changes until the second confirmation. A lifecycle user can inspect the resulting exclusion without seeing the raw ticket. Operations can attach a CRM CSV in chat. Lifecycle can inspect drafts, approve, export and import results. Approved lessons affect both targeting and copy. Feedback changes which allowed read source Quiet AI consults for a repeated question. It never turns a chat response into evidence.
+
+### Two-cycle trial with hidden customer preferences
+
+**221/788 (28.05%) versus 183/788 (23.22%)** under the same cycle-two draws. The difference is **+4.82 percentage points** against a frozen repeat strategy. These are simulated outcomes from an intentionally strong preference model. The earlier seed 101 memory ON/OFF lab result of 28/450 versus 29/450 and the 14% holdout remain separate negative evidence. This study cannot overturn that result or establish a real conversion benefit.
+
+| Seed and evidence | Activation N | Cycle 1 conversions | Cycle 2 conversions | Frozen repeat | Decisions changed | Deferred | Holdout conversions C1 / C2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [101](evidence/paired-101.json) | 261 | 89 | 78 | 61 | 191 | 60 | 4 / 6 |
+| [202](evidence/paired-202.json) | 264 | 74 | 69 | 60 | 214 | 82 | 3 / 3 |
+| [303](evidence/paired-303.json) | 263 | 69 | 74 | 62 | 212 | 80 | 4 / 3 |
+| Total | 788 | 232 | 221 | 183 | 617 | 222 | 11 / 12 |
+
+- Each seed starts with 360 synthetic accounts. Of 338 eligible, 33 are withheld from both plans using a keyed split. Holdout totals include both stages, so they are not a matched activation comparison. The paired analysis uses the same activation accounts in each arm, including deferrals. Of 617 changes, 395 switched messages and 222 skipped an identical recent failure. Conversion counts were lower in cycle 2 than cycle 1 overall.
+- The [hidden response model](../ui/scripts/paired-model.mjs) assigns a latent preference for shorter copy to 82% of activation accounts in expectation and 42% of the other stage. It compares actual text lengths within the original pair. Matching adds 38 percentage points. The simulator also includes baseline propensity, recent contacts, fatigue and an independent conversion draw for each cycle. A withheld account has only baseline propensity. The CRM and agents never receive latent preferences, draws or the holdout list.
+- The benchmark script approves qualifying cycle-one evidence in an isolated synthetic workspace. In the product a person reviews the recommendation. The next plan verifies promoted evidence, prioritizes the strongest qualifying stage and respects the approved copy, consent and preferred channel. Deferral uses a seven-day window since the observed result. Each JSON contains the targeting explanation, trace digests, templates and activation assignments in account order. Digits are zero-based variant indices, x denotes a deferral and a dash denotes exclusion or holdout.
+- The comparison repeats the exact first plan under cycle-two draws. It avoids a second model call for the comparator. It measures the **combined** change in copy and targeting against simple repetition. It does not isolate the value of Meko, compare against a fully replanned memory-off agent, or measure real-world causal lift. Live generations and workspace-specific assignments can vary. Replay of the saved assignments is deterministic.
+- Meko operations artifact SHA-256 `d611b5ee979f719b1895ad93793e122aca7a5e2757bf359fc747424bf08afb91` retrieved and verified by the analytics reader. Hosted AMP processed the actual campaigns. Direct local AMP access failed during the archive step. The standalone report publisher uses the verified manifest session and content-addressed artifact upload. No customer state is written by the publisher.
+
+### Checklist boundaries
+
+| Items | Implemented path and limits |
+| --- | --- |
+| 1–10 | CRM schema checks, opaque references, case protections, scoped history and 24-hour freshness. Stage and rolling contacts are supplied by the CRM. Pattern checks cannot prove that arbitrary IDs are anonymous. Policy digests and exact brand passage search support review. |
+| 11–30 | Workspace research, segmentation, channel, copy and analytics use scoped Meko readers and checked artifacts. The competing promo, onboarding, win-back and nurture bidders, deterministic arbitration, service exceptions and reason codes belong to the synthetic lab. Workspace copy is message text. |
+| 31–40 | Guard checks before approval and export, invalidation, approved passage and copy screening. This is a planning and export tool. Final dispatch guards and concurrent budget accounting apply to the synthetic sink. A downstream CRM must still check live consent and contact limits. |
+| 41–50 | Separate datapacks, hash-verified artifact retrieval, restricted searches, promoted knowledge, AMP write journal and usage receipts. The searchable memory contains safe totals and a digest. The scoped artifact carries preference and outcome history without stable CRM keys. Production grant changes and unresolved remote writes require operator review. |
+| 51–60 | This trial used three seeds. Existing lab code includes E1–E4, bootstrap and sensitivity analysis. A new 20-seed suite was not run. Approved lessons can be withdrawn. |
+| 61–70 | Scoped audit, deletion, tombstones, conservative invalidation, Clerk membership, roles and invitations. Chat stores at most 40 turns per scope. No blanket physical erasure or automatic retention across exported files and remote artifacts is claimed. Hosted QA uses test Clerk identities. |
+| 71–78 | Job IDs bind actor, workspace and key. A changed payload conflicts. An active polling client resubmits after two minutes, with AMP session locking to prevent concurrent execution. Recovery requires the original command. A worker crash was not forced. No database migration was needed. |
+| 79–85 | All 15 workspace commands have chat proposals, role checks and confirmation. Chat keeps account context, streams guidance, labels sources and supports read feedback. External MCP has a deliberately smaller permission set. Arbitrary administrative commands and unrestricted department knowledge are unavailable. |
+| 86–93 | Onboarding, role screens, campaign trace, practice and evidence remain separate surfaces. Tool commands route through the normal authenticated workspace handlers. |
+| 94–100 | See the checks below. Timings, quotas and usage receipts are operational signals. They do not provide continuous billing reconciliation or independent uptime monitoring. |
+
+### Verification and reproduction
+
+- 151 local unit, scaffold and Meko contract checks passed. TypeScript and the production Next.js build passed. All three archived records replayed exactly.
+- Hosted Playwright on b695baa exercised all five owner department views, policy and import, confirmed support hold and resolution, feedback reuse, account history, cancellation before and during inference, invitation and member restrictions, MCP OAuth refresh, assistant grounding, job polling and draft review. Two sample replies showed facts after 391 and 360 ms and completed after 4.17 and 4.15 seconds. These are individual samples. Only support writes were exercised through chat. All commands were checked for routing and role access locally.
+- Seed 303 tested identical job retries and changed-payload conflicts for plans, results and acceptance. Earlier attempts failed during planning or workspace startup. One MCP plan also failed before the search change. Nested error handling now exposes a safe category. Index polling can search both the digest and promoted text with the same digest requirement. No incomplete run contributed conversions. Test users were removed.
+- On f71673e the deployed support flow passed again, including a follow-up that narrowed urgency to P1 and returned only AC103 from eight accounts.
+
+From the repository root, verify saved results with Node 22+ or run the local checks.
+
+```sh
+node ui/scripts/verify-paired.mjs docs/evidence/paired-101.json docs/evidence/paired-202.json docs/evidence/paired-303.json
+uv run python -m pytest tests/unit tests/test_meko_contract.py tests/test_scaffold.py -o addopts="" -q
+npm --prefix ui run typecheck
+npm --prefix ui run build
+```
+
+Run these from ui with the project's test Clerk configuration and Chrome. They consume live Meko and model quota and create synthetic workspaces. Use `--seed=303` to run a single seed. Results go to reports. Review the files before replacing archived evidence.
+
+```sh
+node --env-file=.env.local scripts/paired-demo.mjs --confirm-live --hosted --check-retry
+node --env-file=.env.local scripts/check-onboarding.mjs --confirm-live --hosted --tasks --quiet --cancel --design --mcp
+```
+
 ## Quiet AI cancellation and latency · a013487
 
 [Hosted workspace](https://quiet-hours-self.vercel.app/tool) · [Release diff](https://github.com/chauhanaman41/ContextCon/compare/b907087...a013487)
