@@ -54,7 +54,11 @@ assert(seeds.every(n=>Number.isSafeInteger(n)&&n>=0));
 async function paired(page,seed){
   const {ids,population,eligible,holdout,csv,converted}=trial(seed);
   await page.goto("/tool",{waitUntil:"domcontentloaded",timeout:90000});
-  await visible(page.locator(".stats"));
+  try{await visible(page.locator(".stats"))}
+  catch{
+    await page.reload({waitUntil:"domcontentloaded",timeout:90000});
+    await visible(page.locator(".stats"));
+  }
   let revision=0;
   async function command(role,action,extra={}) {
     const job=["plan","results","accept"].includes(action);

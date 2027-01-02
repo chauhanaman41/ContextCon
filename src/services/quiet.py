@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.canonical import sha256_canonical
 from src.domain.workspace import Role, RIGHTS
-from src.services.quiet_tools import VOCAB, classify, proposal, breakdown, guide
+from src.services.quiet_tools import VOCAB, query_route, proposal, breakdown, guide
 from src.services.turn_control import Stopped, TurnControl
 from src.services.auth_workspace import enforce_rate_limit, RateLimitError
 
@@ -53,7 +53,7 @@ def context(data, question, previous):
         raise HTTPException(422,"Select one available account.")
     account = next(iter(matches),None)
     words = [t.lower() for t in tokens if t.lower() in WORDS|VOCAB and t.casefold() not in ids]
-    routed,spec=classify(question.question,question.role,account)
+    routed,spec=query_route(question.question,question.role,account,previous,data.get("revision"))
     if any(
         re.fullmatch(r"(?i)(?=.*[a-z])(?=.*[0-9])[a-z0-9_-]{2,48}",t) and t.casefold() not in ids
         and t.lower() not in ("p1","p2","p3","7-day") for t in tokens):
@@ -220,6 +220,8 @@ def render_turn(data, role, turn, account):
                        for e in reversed(events)]
     elif intent in {"lessons","results"} and data.get("evidence"):
         table=[{"Stage":stage,"Variant":index+1,"Converted":f"{arm['wins']} of {arm['n']}",
+                "Rate":f"{arm['wins']/arm['n']:.1%}" if arm["n"] else "No observations",
+                "95% Wilson":" to ".join(f"{v:.1%}" for v in arm["interval"]) if arm.get("interval") else "Unavailable",
                 "Review":item["status"]} for stage,item in data["evidence"].items() if not spec.get("stage") or stage==spec["stage"]
                 for index,arm in enumerate(item["arms"])]
         text=" ".join(f"For {k}, the approved choice is variant {v+1}." for k,v in data["lessons"].items()) or "Here are the observed results. No variant has been approved for reuse yet."
@@ -379,7 +381,7 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
         if old and (old["digest"]!=digest or old["revision"]!=data["revision"]):
             raise HTTPException(409,"This question changed. Ask again.")
         account,options,payload=context(data,body,turns)
-        _,spec=classify(body.question,body.role,account)
+        _,spec=query_route(body.question,body.role,account,turns,data["revision"])
         # Ratings teach the read route only. Never reuse an answer, command, or old evidence.
         query_key=seal(tenant+" "+" ".join(body.question.lower().split()))
         ref=seal(tenant+":"+account) if account else None
@@ -394,6 +396,14 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
             payload["verified_tool"]=options[0]
             payload["stage_filter"]=spec.get("stage")
             payload["review_required"]=options[0].startswith("task_")
+            if options[0]=="summary":
+                matches,_=breakdown(data,body.role,spec)
+                # Send only a coarse indicator. Never send account lists or ticket categories.
+                payload["empty_result"]=matches.startswith("0 of ")
+            if body.role=="lifecycle":
+                payload["has_pending_review"]=any(e["status"]=="pending" for e in data["evidence"].values())
+                payload["has_active_lesson"]=bool(data["lessons"])
+                payload["requires_new_snapshot"]=not data.get("snapshot")
         if not old:
             try:
                 enforce_rate_limit(c,workspace_id=data["workspace_id"],user_id=actor.user_id,

@@ -2,6 +2,16 @@
 
 Quiet Hours helps one organization review customer contact decisions. The CRM workspace at /tool uses imported account references, seven-day activity and observed results. The experiment lab at /lab uses synthetic customers. Neither sends customer messages.
 
+## What carries into the next campaign
+
+Use [Quiet AI](QUIET_AI.md) for role-specific questions or to review and confirm workspace actions in chat. Keep customer names, ticket text and personal data out of imports and questions. Account references must contain letters and numbers. Keep casing consistent across imports.
+
+Segmentation and channel agents search the operations datapack with separate credentials. They verify the exact digest of a promoted context entry and retrieve a scoped artifact with sorted, pseudonymous profiles. Profiles contain stage, preference, capped seven-day contact count, up to four recorded preferences and up to six prior channel/outcome pairs. No CRM key or stable join token is included. Small totals are suppressed in the searchable description. Only aggregates reach the planning model. AMP retains the join to each reference.
+
+The copy agent verifies the active lesson and its source artifact. Recomputed Wilson bounds determine which approved stage takes priority. An eligible account that did not convert after seeing the winning message waits seven days before receiving the same copy again. Look for **Repeat cooldown** and the targeting trace. Preference, opt-out, ticket, ownership and contact rules still apply. Withdrawing a lesson invalidates the plan. Deletion removes local history, blocks the reference and invalidates all active workspace lessons. External exports and prior de-identified artifacts have separate retention.
+
+The browser resubmits a pending background job with the same key every two minutes while polling. The server checks a keyed payload digest and an AMP session lock. An interrupted worker can be replaced without storing a CSV in job metadata. If the browser has closed, inspect state and reconcile ambiguous remote writes before restarting. There is no always-on recovery daemon.
+
 ## Connect a workspace
 
 1. Start with a dedicated, verified Meko deployment following [the Meko contract](MEKO.md). For an existing deployment, apply [workspace.sql](../db/workspace.sql) once as the AMP bootstrap admin after the control registry exists. New deployments apply it during registry bootstrap. Keep admin secrets off the web server. Do not reset or reseed historical schemas.

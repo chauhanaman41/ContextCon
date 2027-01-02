@@ -67,6 +67,8 @@ def classify(question,role,account):
             return "denied",{}
         if len(stages)>1 or len(requested)>1 or re.search(r"\b(and|then|or|all|everyone|except)\b|[;,]",text):
             return "clarify",{}
+        if action in ACCOUNT_ACTIONS and words&{"campaign","plan","draft","history","csv","workspace","lessons","lesson","policy","file","team","users","messages","records","snapshot"}:
+            return "clarify",{}
         if action=="reject" and words&{"campaign","draft","plan"}:return "clarify",{}
         if action=="withdraw" and not words&{"plan","draft","lesson","preference","variant","campaign"}:return "clarify",{}
         if action=="hold" and words&{"campaign","plan","draft","p2","p3"}:return "clarify",{}
@@ -98,17 +100,27 @@ def classify(question,role,account):
         return "lessons",spec
     if words&{"rules","policy","cap","limit","frequency","brand"} and role in {"operations","lifecycle"} and not account:
         return "policy",{}
+    if account and words&{"owns","owner","ownership","consent","profile","status","details","why","explain"} and not words&{"accounts","customers","list","count","many"}:
+        return "profile",{}
     if words&{"show","list","which","count","many","group","breakdown","compare","who"} and not (account and words&{"profile","account","details","status","history"}) or (not account and stages):
         field={"support":"ticket","sales":"owner","privacy":"consent"}.get(role,"decision")
         if stages and role!="lifecycle":return "denied",{}
         if field=="decision":
-            if words&{"excluded","blocked","hold","holds","ineligible"} or "not eligible" in text:spec["filter"]="blocked"
+            if words&{"optout","opted"}:spec["exact"]="Opted out"
+            elif words&{"protected","sales","partner"}:spec["exact"]="Protected account"
+            elif words&{"cooldown","deferred"}:spec["exact"]="Repeat cooldown"
+            elif words&{"support","ticket","tickets"}:spec["exact"]="Support hold"
+            elif words&{"disabled"}:spec["exact"]="Channel disabled"
+            elif words&{"excluded","blocked","hold","holds","ineligible"} or "not eligible" in text:spec["filter"]="blocked"
             elif "eligible" in words:spec["filter"]="eligible"
             if words&{"email","sms_push","in_app_badge"}:
                 spec["channel"]=sorted(words&{"email","sms_push","in_app_badge"})[0]
             if words&{"channel","channels","preferred","preference"}:spec["group"]="preferred"
             if words&{"stage","segment","stages","segments"} and role=="lifecycle":spec["group"]="stage"
+        elif field=="ticket" and "resolved" in words:spec["exact"]="resolved"
+        elif field=="ticket" and re.search(r"\bp[123]\b",text):spec["exact"]=re.search(r"\bp[123]\b",text)[0].upper()
         elif field=="ticket" and words&{"hold","holds","critical","urgent","open"}:spec["filter"]="urgent"
+        elif field=="owner" and words&{"partner","direct","sales"} and "protected" not in words:spec["exact"]=sorted(words&{"partner","direct","sales"})[0]
         elif field=="owner" and words&{"protected","partner","sales"}:spec["filter"]="owned"
         elif field=="consent" and words&{"out","optout","revoked"}:spec["filter"]="no"
         if words&{"show","list","which","who"}:spec["list"]=True
@@ -116,6 +128,29 @@ def classify(question,role,account):
     if account and words&{"why","status","explain","details","eligible","consent","ownership","ticket","profile","preferred","stage"}:
         return "profile",{}
     return None,{}
+
+
+def query_route(question,role,account,previous,revision):
+    """Carry forward only filters from an explicit, same-revision read follow-up."""
+    intent,spec=classify(question,role,account)
+    if not previous or previous[-1].get("intent")!="summary" or previous[-1].get("revision")!=revision:
+        return intent,spec
+    if not re.match(r"(?i)^\s*(?:and|what about|how about|of those|among them|only|list them|show them)\b",question):
+        return intent,spec
+    if intent not in (None,"summary"):
+        return intent,spec
+    route,more=classify("count "+question,role,account)
+    if route!="summary":return route,more
+    prior=dict(previous[-1].get("spec",{}))
+    if "exact" in more or "filter" in more:
+        if re.match(r"(?i)^\s*(of those|among them|only)\b",question):
+            if any(k in prior and k in more and prior[k]!=more[k] for k in ("filter","exact")):
+                return "clarify",{}
+        else:
+            prior.pop("exact",None)
+            prior.pop("filter",None)
+    if "group" in more or re.search(r"(?i)\b(count|many)\b",question):prior.pop("list",None)
+    return route,{**prior,**more}
 
 
 def proposal(data,role,action,account,spec):
@@ -159,6 +194,7 @@ def breakdown(data,role,spec):
     cond=spec.get("filter")
     def matches(r):
         val=r[field]
+        if spec.get("exact") and val!=spec["exact"]:return False
         if spec.get("stage") and r.get("stage")!=spec["stage"]:return False
         if spec.get("channel") and r.get("preferred")!=spec["channel"]:return False
         return {None:True,"blocked":val!="Eligible","eligible":val=="Eligible","urgent":val in ("P1","P2"),
@@ -166,7 +202,8 @@ def breakdown(data,role,spec):
     rows=[r for r in data["rows"] if matches(r)]
     group=spec.get("group",field)
     counts=Counter(r[group] for r in rows)
-    text=f"{len(rows)} of {len(data['rows'])} accounts match."
+    filters=[str(spec[k]).replace("_"," ") for k in ("stage","channel","exact","filter") if k in spec]
+    text=f"{len(rows)} of {len(data['rows'])} accounts match"+(" ("+", ".join(filters)+")" if filters else "")+"."
     if spec.get("list"):
         return text+f" Showing {min(len(rows),20)} of {len(rows)} matching accounts.",rows[:20]
     return text,[{group.title():key,"Accounts":n} for key,n in counts.most_common()]

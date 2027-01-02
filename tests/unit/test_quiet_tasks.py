@@ -50,3 +50,14 @@ def test_source():
             assert all(set(r)=={"account","ticket"} for r in result["table"])
         else:
             assert result["table"][0]["Column"]=="account"
+
+
+def test_followup_filters_expire_and_do_not_execute_commands():
+    from src.services.quiet_tools import query_route
+    prev=[{"intent":"summary","revision":3,"spec":{"filter":"eligible","stage":"activation"}}]
+    intent,spec=query_route("Of those, how many prefer email?","lifecycle",None,prev,3)
+    assert intent=="summary" and spec=={"filter":"eligible","stage":"activation","channel":"email"}
+    assert "stage" not in query_route("Of those, how many prefer email?","lifecycle",None,prev,4)[1]
+    assert classify("delete my history","privacy","AC101")[0]=="clarify"
+    assert classify("Who owns this account?","sales","AC101")[0]=="profile"
+    assert classify("List resolved tickets","support",None)[1]["exact"]=="resolved"

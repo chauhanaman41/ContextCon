@@ -12,6 +12,8 @@ A customer has an urgent support ticket. Marketing is about to send a promotion.
 
 [Download MP4 (34 MB)](https://quiet-hours-self.vercel.app/demo/Quiet-Hours.mp4) · [Captions](ui/public/demo/Quiet-Hours.srt) · [Transcript](docs/DEMO_TRANSCRIPT.md)
 
+**New in the workspace** &nbsp; [15 commands in Quiet AI](docs/QUIET_AI.md) · [How Meko shapes targeting](docs/WORKSPACE.md) · [Paired synthetic results and limitations](docs/BUILD_AUDIT.md)
+
 ## Follow one customer through two campaigns
 
 The walkthrough starts with **88 synthetic accounts**. Four are on hold for different reasons. Ask Quiet AI about `AC103` and it identifies the urgent ticket. The account stays out of the draft while the team reviews recommendations for the other 84.
@@ -65,7 +67,7 @@ Sign in at [`/tool`](https://quiet-hours-self.vercel.app/tool). A new owner star
 
 ### Quiet AI
 
-Select **Quiet AI**, choose `AC103` and ask “Why is this account excluded?” Then ask “What happened previously?” The chat keeps the account selected, streams the reply, shows the decision source and supports a full-page view. Suggested changes open a confirmation dialog.
+Select **Quiet AI**, choose `AC103` and ask “Why is this account excluded?” Then ask “What happened previously?” The chat keeps the account selected, streams the reply, shows the decision source and supports a full-page view. Ask to place a hold, upload outcomes or approve a plan. Review the details and confirm in chat. Rate an answer to help Quiet AI choose a source next time. It checks current records again.
 
 **Stop generating** prevents inference during setup or cancels the active model request and its retries. A stopped partial answer stays out of history. The provider may still charge for tokens already processed.
 

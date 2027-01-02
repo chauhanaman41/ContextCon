@@ -259,6 +259,11 @@ try {
     await expect(helpful).toHaveAttribute("aria-pressed","true",{timeout:30000});
     await ask("List urgent tickets");
     await visible(page.getByText("Used your feedback and checked the current source."));
+    await page.getByLabel("Ask Quiet AI").fill("Of those, list P1 tickets");
+    await page.getByLabel("Send question").click();
+    await expect(page.locator(".qaBox article")).toHaveCount(5,{timeout:90000});
+    await expect(page.locator(".qaBox article").last()).toContainText("1 of 8 accounts match (P1, urgent)");
+    await expect(page.locator(".qaBox article").last()).toContainText("AC103");
     await page.getByLabel("Close Quiet AI").click();
     await areas.nth(0).click();
     await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");
