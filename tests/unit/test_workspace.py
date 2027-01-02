@@ -143,3 +143,13 @@ def test_workspace_status_and_docs_endpoints():
     assert body["amp_reachable"] is False
     assert body["amp_error"]
     assert client.get("/api/v1/docs/workspace").status_code == 200
+
+
+def test_case_cannot_bypass_identity_or_deletion():
+    state=workspace()
+    modified=SAMPLE.replace("AC101","ac101")
+    with pytest.raises(ValueError,match="original case"):
+        change(state,"import",csv=modified)
+    change(state,"delete",account="AC101")
+    with pytest.raises(ValueError,match="deleted"):
+        change(state,"import",csv=modified)

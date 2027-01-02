@@ -401,6 +401,8 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
         if (startRes.status === 202 && startData.job_id) {
           const deadline = Date.now() + 15 * 60_000;
           let job: any = startData;
+          let resumeAt = Date.now() + 120_000;
+          const jobKey = retry.current.key;
           while (job.status === "queued" || job.status === "running") {
             if (cancelPollRef.current) {
               pushToast({ title: "Stopped waiting on screen", body: "The background job continues on the server. Click Refresh shortly.", severity: "info" });
@@ -409,10 +411,21 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
             if (Date.now() > deadline) throw Error("Multi-agent run is still processing. Refresh the workspace shortly.");
             await new Promise((res) => setTimeout(res, 2500));
             const pollRes = await fetch(`/api/proxy/workspace/jobs/${encodeURIComponent(startData.job_id)}${wsOnlyQs}`, { cache: "no-store" });
+            if ([502,503,504].includes(pollRes.status)) continue;
             job = await pollRes.json();
+            if (pollRes.ok && ["queued","running"].includes(job.status) && Date.now() >= resumeAt) {
+              resumeAt = Date.now() + 120_000;
+              const wake = await fetch("/api/proxy/workspace/jobs" + wsOnlyQs, {
+                method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":jobKey},body,
+              });
+              if (!wake.ok && wake.status < 500) throw Error("Check your access and refresh the workspace.");
+            }
             if (!pollRes.ok) throw Error(typeof job.detail === "string" ? job.detail : "Unable to check job status.");
           }
-          if (job.status === "failed") throw Error(typeof job.error === "string" ? job.error : "Multi-agent job failed.");
+          if (job.status === "failed") {
+            retry.current = { body: "", key: "" };
+            throw Error(typeof job.error === "string" ? job.error : "Multi-agent job failed.");
+          }
           result = job.result;
           addNotification({ title: `${fmt(action)} finished`, body: `Revision ${result.revision} is ready to review.`, severity: "success", kind: "jobs", href: "/tool" });
         } else {

@@ -429,13 +429,15 @@ def create_job(
     action: str,
     role_name: str,
     actor: str,
+    job_id: str,
+    request_hash: str,
 ) -> str:
-    job_id = f"job_{secrets.token_hex(12)}"
     conn.execute(
         """INSERT INTO qh_control.workspace_jobs
-               (job_id, workspace_id, action, role_name, actor, status, progress)
-           VALUES (%s, %s, %s, %s, %s, 'queued', 'Queued')""",
-        (job_id, workspace_id, action, role_name, actor),
+               (job_id, workspace_id, action, role_name, actor, status, progress, result)
+           VALUES (%s, %s, %s, %s, %s, 'queued', 'Queued', %s)
+           ON CONFLICT (job_id) DO NOTHING""",
+        (job_id, workspace_id, action, role_name, actor, Jsonb({"request_hash":request_hash})),
     )
     return job_id
 

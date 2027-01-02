@@ -669,16 +669,19 @@ class OwnerMekoAdapter:
         expected_digest: str,
         restricted_reader: "RestrictedMekoAdapter",
         timeout_s: float = DEFAULT_POLL_TIMEOUT_S,
+        alternate_query: str | None = None,
     ) -> bool:
         """Poll knowledgebase_search up to 30 seconds for indexing confirmation."""
         deadline = time.monotonic() + timeout_s
+        alternate = False
         while time.monotonic() < deadline:
             hits = await restricted_reader.search_knowledge(
                 datapack="ops",
-                query=query,
+                query=alternate_query if alternate and alternate_query else query,
                 policy=ApprovedKnowledgeFilter(allowed_hashes=frozenset({expected_digest})),
-                top_k=5,
+                top_k=10 if alternate and alternate_query else 5,
             )
+            alternate = not alternate
             if hits:
                 return True
             await asyncio.sleep(2.0)

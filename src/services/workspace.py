@@ -86,6 +86,8 @@ def _friendly_workspace_error(exc: Exception) -> str:
         return "Meko quota or rate limit exceeded. Wait briefly and retry."
     if isinstance(exc, MekoUnavailableError):
         return "Meko Cloud MCP is temporarily unavailable. Please retry in a moment."
+    if isinstance(exc, RuntimeError) and str(exc)=="Customer context indexing incomplete.":
+        return "Meko has not returned the verified customer context yet. Retry this plan after indexing."
     if isinstance(exc, RuntimeError) and "agent credential" in str(exc).lower():
         return "Specialist agent keys are missing or reused. Check MEKO_*_KEY entries in .env."
     return f"Workspace dependency unavailable ({type(exc).__name__}). Run scripts/setup_workspace.py --confirm-live to inspect."
@@ -233,13 +235,14 @@ class Team:
         info=signals(profiles)
         counts={k:v for k,v in info["preferences"].items() if v>=5}
         returning=info["returning"] if info["returning"]>=5 else "suppressed"
+        entry=f"[TYPE:customer_context] [STATUS:active] [ARTIFACT:{digest}] :: Channel preferences {counts}. Previous interactions {returning}."
         await self.owner.memory_add_and_promote(
-            index_entry=f"[TYPE:customer_context] [STATUS:active] [ARTIFACT:{digest}] :: Channel preferences {counts}. Previous interactions {returning}.",
+            index_entry=entry,
             metadata={"sha256":digest,"status":"active","run_lineage":self.conv})
         for agent in ("segmentation","channel"):
             reader=self.reader(agent)
             async with reader.reuse_session():
-                if not await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,restricted_reader=reader):
+                if not await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,restricted_reader=reader,alternate_query=entry):
                     raise RuntimeError("Customer context indexing incomplete.")
                 context=json.loads(await reader.artifact_get_authorized(datapack="ops",
                     remote_key=ref.remote_content_hash,expected_local_sha256=digest,authorized_trace_hashes={digest}))
@@ -359,8 +362,10 @@ def apply(state,cmd,team,seal):
     if action=="import":
         incoming = parse_rows(cmd.csv,Contact)
         deleted = set(state["deleted"])
+        known = {k.casefold():k for k in contacts}
         for k,c in incoming.items():
-            require(seal(k) not in deleted,"Import contains a deleted reference.")
+            require(known.get(k.casefold(),k)==k,"Use the original case of an existing account.")
+            require(all(seal(x) not in deleted for x in {k,k.upper(),k.casefold()}),"Import contains a deleted reference.")
             old = contacts.get(k,{})
             if old.get("consent")=="no":
                 c["consent"]="no"
@@ -397,7 +402,7 @@ def apply(state,cmd,team,seal):
             history.pop(key,None)
             del contacts[key]
             state["current"]=[k for k in state.get("current",[]) if k!=key]
-            state["deleted"].append(seal(key))
+            state["deleted"].extend(sorted({seal(key),seal(key.casefold())}))
             # Conservative invalidation because membership can support any prior lesson.
             state["lessons"].clear()
         else:
@@ -605,21 +610,28 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
         except Exception as exc:
             raise HTTPException(503,_friendly_workspace_error(exc)) from exc
 
-    def _run_job_bg(job_id: str, principal: Principal, body: Command, key: str, requested_ws: str | None) -> None:
-        try:
-            with db.connection("app_rw") as c:
-                update_job(c, job_id, status="running", progress=f"Running {body.action} with specialist agents...")
-            result = _execute_in_workspace(principal, body.role, body, key, requested_ws)
-            with db.connection("app_rw") as c:
-                # Persist a pointer only. A completed job must never retain a deleted profile.
-                update_job(c, job_id, status="completed", progress="Completed",
-                           result={"revision":result["revision"],"workspace_id":result["workspace_id"]})
-        except HTTPException as exc:
-            with db.connection("app_rw") as c:
-                update_job(c, job_id, status="failed", progress="Failed", error=str(exc.detail))
-        except Exception as exc:
-            with db.connection("app_rw") as c:
-                update_job(c, job_id, status="failed", progress="Failed", error=_friendly_workspace_error(exc))
+    def _run_job_bg(job_id: str, principal: Principal, body: Command, key: str, requested_ws: str) -> None:
+        # Connection-scoped ownership expires on worker death. Reposting the same
+        # command resumes under the original audit key without persisting a CSV.
+        with db.connection("app_rw") as c:
+            if not c.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired",
+                             ("crm-job:"+job_id,)).fetchone()["acquired"]:
+                return
+            job=get_job(c,requested_ws,job_id)
+            if not job or job["status"] in ("completed","failed"):
+                return
+            update_job(c,job_id,status="running",progress=f"Running {body.action} with specialist agents...")
+            c.commit()
+            try:
+                result=_execute_in_workspace(principal,body.role,body,key,requested_ws)
+            except HTTPException as exc:
+                update_job(c,job_id,status="failed",progress="Failed",error=str(exc.detail))
+            except Exception as exc:
+                update_job(c,job_id,status="failed",progress="Failed",error=_friendly_workspace_error(exc))
+            else:
+                update_job(c,job_id,status="completed",progress="Completed",
+                           result={**job["result"],"revision":result["revision"],"workspace_id":requested_ws})
+
 
     from src.services.quiet import install_quiet
     install_quiet(app,cfg,db,principal_dep,idem,_execute_in_workspace,Team)
@@ -777,13 +789,22 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                 member = _resolve_membership(c, principal, workspace_id)
                 if body.role not in member.roles or body.action not in RIGHTS[body.role]:
                     raise HTTPException(403, "You do not have permission for that workspace action.")
+                def digest(value):
+                    return hmac.digest(cfg.holdout_hmac_secret.encode(),value.encode(),"sha256").hex()
+                request_hash=digest(body.model_dump_json())
                 job_id = create_job(
-                    c,
+                    c, job_id="job_"+digest(json.dumps([member.workspace_id,principal.user_id,key]))[:32],
+                    request_hash=request_hash,
                     workspace_id=member.workspace_id,
                     action=body.action,
                     role_name=body.role,
                     actor=principal.user_id,
                 )
+                existing=get_job(c,member.workspace_id,job_id)
+                if not existing or (existing["result"] or {}).get("request_hash")!=request_hash:
+                    raise HTTPException(409,"Conflicting job retry.")
+                if existing["status"] in ("failed","completed"):
+                    return {"job_id":job_id,"status":"queued","action":body.action}
         except HTTPException:
             raise
         except PermissionDeniedError as exc:
@@ -819,6 +840,8 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                         raise HTTPException(409,"This result was superseded. Refresh the workspace.")
                     job["result"] = {**view(current["state"],job["role_name"]),
                                      "revision":current["revision"],"workspace_id":member.workspace_id}
+                else:
+                    job["result"]=None
                 return job
         except HTTPException:
             raise

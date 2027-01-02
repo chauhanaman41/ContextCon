@@ -245,7 +245,7 @@ try {
       await visible(review);
       await review.click();
       await expect(review).toContainText("Confirm");
-      const posted=page.waitForResponse(r=>r.url().includes("/workspace")&&r.request().method()==="POST"&&!r.url().includes("/quiet"));
+      const posted=page.waitForResponse(r=>r.url().includes("/workspace")&&r.request().method()==="POST"&&!r.url().includes("/workspace/quiet"));
       await review.click();
       const reply=await posted;
       assert.equal(reply.status(),200);
