@@ -47,10 +47,17 @@ async function user(firstName) {
 }
 // Synthetic experiment. No latent trait or outcome RNG enters the CRM input or model.
 import {trial} from "./paired-model.mjs";
-import {writeFileSync} from "node:fs";
+import {mkdirSync,existsSync,writeFileSync} from "node:fs";
 const only=process.argv.find(arg=>arg.startsWith("--seed="));
-const seeds=only?[Number(only.slice(7))]:[101,202,303];
+const full=process.argv.includes("--full");
+const folder=full||process.argv.includes("--evaluation")?"../reports/full":"../reports";
+mkdirSync(folder,{recursive:true});
+const seeds=full?Array.from({length:20},(_,i)=>101+i).filter(n=>!existsSync(folder+"/paired-"+n+".json")):only?[Number(only.slice(7))]:[101,202,303];
 assert(seeds.every(n=>Number.isSafeInteger(n)&&n>=0));
+if(process.argv.includes("--evaluation")){
+  assert(only&&!full&&seeds[0]>=101&&seeds[0]<=120);
+  assert(!existsSync(folder+"/paired-"+seeds[0]+".json"),"A completed seed cannot be overwritten");
+}
 async function paired(page,seed){
   const {ids,population,eligible,holdout,csv,converted}=trial(seed);
   await page.goto("/tool",{waitUntil:"domcontentloaded",timeout:90000});
@@ -151,12 +158,20 @@ async function paired(page,seed){
 }
 try{
  await clerkSetup({publishableKey,secretKey});
- for(const seed of seeds){
+ const queue=[...seeds];
+ async function worker(){
+ while(queue.length){
+  const seed=queue.shift();
+  try{
   const {page}=await user("Experiment");
   try{
    const record=await paired(page,seed);
-   writeFileSync("../reports/paired-"+seed+".json",JSON.stringify(record,null,2)+"\n")
+   writeFileSync(folder+"/paired-"+seed+".json",JSON.stringify(record,null,2)+"\n")
   }finally{await page.context().close()}
+  console.log("completed",seed);
+  }catch(error){console.error("failed",seed,error.name,error.message.split("\n")[0].slice(0,135));process.exitCode=1}
  }
+ }
+ await Promise.all(Array.from({length:full?3:1},worker))
 }catch(e){console.error(e.name,e.message.split("\n")[0].slice(0,130));process.exitCode=1}
 finally{await browser.close();for(const id of created)await client.users.deleteUser(id);console.log("Test identities removed",created.length)}

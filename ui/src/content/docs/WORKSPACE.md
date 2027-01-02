@@ -12,6 +12,12 @@ The copy agent verifies the active lesson and its source artifact. Recomputed Wi
 
 The browser resubmits a pending background job with the same key every two minutes while polling. The server checks a keyed payload digest and an AMP session lock. An interrupted worker can be replaced without storing a CSV in job metadata. If the browser has closed, inspect state and reconcile ambiguous remote writes before restarting. There is no always-on recovery daemon.
 
+## Monitoring and retention
+
+Owners can open [Service status](https://quiet-hours-self.vercel.app/status) for the default workspace. While the page is visible it refreshes each minute. The server meters workspace model operations as they complete. Only receipts created after this release carry the workspace marker. The view covers the last 24 hours, plus the last hour of plan quota. Open jobs over 15 minutes are flagged for review. Provider billing remains authoritative. Estimates use [Google standard text prices](https://aistudio.google.com/docs/pricing) for Gemini 3.5 Flash-Lite at USD 0.30 per million input tokens and USD 2.50 per million output tokens. Other models are listed as unpriced. Missing usage is counted separately for recorded calls. An unresolved operation without a receipt has no attributable token estimate.
+
+Chat reads expire after 30 days or 40 turns per person, department and workspace, whichever comes first. A startup and hourly AMP sweep while the API is awake prunes expired conversation entries in batches of 200, clears expired Quiet AI model responses from acknowledged inference receipts, masks invite emails 30 days past expiry and removes rate events older than 24 hours. Inspect the last successful sweep on the status page. Database audit events, tombstones, usage counts, pending writes and active CRM records are excluded. Account deletion also purges matching chat references for current and former teammates. The app cannot erase downstream exports or guarantee removal from provider backups.
+
 ## Connect a workspace
 
 1. Start with a dedicated, verified Meko deployment following [the Meko contract](MEKO.md). For an existing deployment, apply [workspace.sql](../db/workspace.sql) once as the AMP bootstrap admin after the control registry exists. New deployments apply it during registry bootstrap. Keep admin secrets off the web server. Do not reset or reseed historical schemas.

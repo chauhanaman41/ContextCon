@@ -193,11 +193,13 @@ function Chat({role,query,rows,revision,locked,run,progress:taskStatus,getToken}
               <button className="chipBtn" aria-pressed={t.helpful===true} onClick={()=>rate(t,true)}>Helpful</button>
               <button className="chipBtn" aria-pressed={t.helpful===false} onClick={()=>rate(t,false)}>Missed my question</button>
             </div>}
-            {t.suggestion&&i===turns.length-1&&current&&<QuietTask proposal={t.suggestion} locked={locked||busy}
+            {t.suggestion?.account&&t.suggestion.account!==account&&i===turns.length-1&&current&&
+              <p>Selection changed. Ask again for the newly selected account.</p>}
+            {t.suggestion&&(!t.suggestion.account||t.suggestion.account===account)&&i===turns.length-1&&current&&<QuietTask proposal={t.suggestion} locked={locked||busy}
               execute={run} complete={message=>{announce(message);
                 set(prev=>prev.map(item=>item.conversation===t.conversation?
                   {...item,receipt:message,suggestion:undefined,summary:t.intent==="task_delete"?"Delete account":item.summary}:item));
-                if(t.suggestion?.action==="delete")pick("")}}/>}
+                if(t.suggestion?.action==="delete"){set(prev=>prev.filter(x=>x.account!==t.account));pick("")}}}/>}
           </article>;
         })}
         {busy&&<><div className="qaQuestion">{pending}</div><div className="qaSnapshot">

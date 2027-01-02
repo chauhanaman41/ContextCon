@@ -50,6 +50,7 @@ class Journal:
     def __init__(self, db, transport):
         self.db, self.transport = db, transport
         self.scope = None
+        self.meter = None
         self._turn_connection = None
 
     @contextmanager
@@ -120,10 +121,14 @@ class Journal:
                 response = asdict(await invoke())
             except Stopped:
                 # A cancelled request is terminal. Do not invent a provider usage count.
-                return {"cancelled":True,"usage":"unavailable"}
+                response={"cancelled":True,"usage":"unavailable"}
+            if self.meter:
+                response["meter"]=self.meter
             response["redacted_error"] = None
             return response
         saved = await self.once("inference", [agent,prompt_hash,context_hash,model],generate)
+        if saved.get("expired"):
+            raise RuntimeError("Expired assistant turn")
         if saved.get("cancelled"):
             raise Stopped()
-        return ModelCallResult(**saved)
+        return ModelCallResult(**{k:v for k,v in saved.items() if k!="meter"})

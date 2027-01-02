@@ -61,3 +61,17 @@ def test_followup_filters_expire_and_do_not_execute_commands():
     assert classify("delete my history","privacy","AC101")[0]=="clarify"
     assert classify("Who owns this account?","sales","AC101")[0]=="profile"
     assert classify("List resolved tickets","support",None)[1]["exact"]=="resolved"
+
+
+def test_learning_generalizes_only_unambiguous_permitted_sources():
+    from src.services.quiet_tools import learned_source
+    turn={"ref":"abc","intent":"history","summary":"show ticket history","helpful":True,"query_key":"old"}
+    words=["ticket","timeline"]
+    def route(items,ref="abc",options=("history","profile")):
+        return learned_source(items,options,ref,"new",words)
+    assert route([turn])==turn
+    assert route([turn],"def") is None
+    assert route([turn],options=("profile",)) is None
+    assert route([turn,dict(turn,intent="profile")]) is None
+    assert route([turn,dict(turn,helpful=False)]) is None
+    assert route([dict(turn,intent="task_delete")],options=("task_delete",)) is None

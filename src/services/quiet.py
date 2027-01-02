@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.canonical import sha256_canonical
 from src.domain.workspace import Role, RIGHTS
-from src.services.quiet_tools import VOCAB, query_route, proposal, breakdown, guide
+from src.services.operations import live_turns, meter_scope, chat_scope
+from src.services.quiet_tools import VOCAB, query_route, proposal, breakdown, guide, learned_source
 from src.services.turn_control import Stopped, TurnControl
 from src.services.auth_workspace import enforce_rate_limit, RateLimitError
 
@@ -240,7 +241,7 @@ def render_turn(data, role, turn, account):
 
 def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
     def scope(data,actor,role):
-        return "quiet:"+sha256_canonical([cfg.meko_ops_datapack_id,data["workspace_id"],actor.user_id,role])
+        return chat_scope(cfg.meko_ops_datapack_id,data["workspace_id"],actor.user_id,role)
 
     def seal(value):
         return hmac.digest(cfg.holdout_hmac_secret.encode(),value.encode(),"sha256").hex()
@@ -248,7 +249,7 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
     def read(c,key,lock=False):
         sql="SELECT state FROM qh_control.crm_workspace WHERE tenant=%s"
         rec=c.execute(sql+(" FOR UPDATE" if lock else ""),(key,)).fetchone()
-        return rec["state"].get("turns",[]) if rec else []
+        return live_turns(rec["state"].get("turns",[])) if rec else []
 
     @app.get("/api/v1/workspace/quiet")
     def history(role:Role,workspace_id:str|None=None,actor=Depends(principal_dep)):
@@ -385,8 +386,7 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
         # Ratings teach the read route only. Never reuse an answer, command, or old evidence.
         query_key=seal(tenant+" "+" ".join(body.question.lower().split()))
         ref=seal(tenant+":"+account) if account else None
-        rated=next((t for t in reversed(turns) if t.get("query_key")==query_key and t.get("ref")==ref
-                    and "helpful" in t and t["intent"] in options and not t["intent"].startswith("task_")),None)
+        rated=learned_source(turns,options,ref,query_key,payload["words"])
         if rated and rated["helpful"]:
             options=[rated["intent"]]
             payload["confirmed_read"]=rated["intent"]
@@ -423,6 +423,7 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
             team=team_cls(cfg,db,"quiet-"+op[:32])
             async def run():
                 journal=team.service.journal
+                journal.meter=meter_scope(data["workspace_id"])
                 async with journal.transport.reuse():
                     with journal.reuse_writer(c):
                         if control:
@@ -430,6 +431,19 @@ def install_quiet(app,cfg,db,principal_dep,idem,execute,team_cls):
                         await team.start(quiet=True)
                         if control:
                             control.check()
+                        if len(options)==1 and options[0].startswith("task_"):
+                            # Only the server can bind a write. Verify the proposal via Meko
+                            # without asking a provider to echo a predetermined action.
+                            request={"version":1,"role":body.role,"proposal":options[0],
+                                     "revision":data["revision"],"review_required":True}
+                            checked,receipt=await team.exchange("analytics","quiet",request,control=control)
+                            if checked!=request:
+                                raise ValueError("Proposal receipt mismatch.")
+                            if control:
+                                control.check()
+                            await team.record("quiet",{"input":receipt.local_sha256,"choice":options[0],
+                                                      "source":"workspace_proposal"})
+                            return {"choice":options[0],"guidance":""}
                         return await team.choose("quiet",payload,options,emit=emit,control=control)
             try:
                 response=asyncio.run(run())

@@ -6,6 +6,12 @@ import { Activity, AlertCircle, CheckCircle2, RefreshCw } from "lucide-react";
 import { formatDate } from "@/lib/format";
 import { usePrefs } from "@/components/prefs-provider";
 
+type Metrics = {
+  last_sweep:string|null; jobs:number; failures:number; stalled:number; p95_seconds:number|null;
+  calls:number; missing:number; tokens:number; unpriced:number; estimate_usd:string|null;
+  plans:number; hourly_limit:number;
+};
+
 type CheckResult = {
   backendOk: boolean;
   latencyMs: number | null;
@@ -18,10 +24,12 @@ type CheckResult = {
 export default function StatusPage() {
   const { prefs, openHelp } = usePrefs();
   const [res, setRes] = useState<CheckResult | null>(null);
+  const [usage,setUsage]=useState<Metrics|null>();
   const [busy, setBusy] = useState(false);
 
   async function probe() {
     setBusy(true);
+    setUsage(undefined);
     const t0 = performance.now();
     try {
       const r = await fetch("/api/proxy/workspace/status", { cache: "no-store" });
@@ -35,6 +43,12 @@ export default function StatusPage() {
         });
       } else if (r.ok) {
         const d = await r.json();
+        if(d.is_owner && d.amp_reachable){
+          try{
+            const response=await fetch("/api/proxy/workspace/monitor?workspace_id="+encodeURIComponent(d.workspace_id),{cache:"no-store"});
+            setUsage(response.ok?await response.json():null);
+          }catch{setUsage(null)}
+        }
         setRes({
           backendOk: true,
           latencyMs,
@@ -63,7 +77,11 @@ export default function StatusPage() {
     }
   }
 
-  useEffect(() => { void probe(); }, []);
+  useEffect(() => {
+    void probe();
+    const timer=setInterval(()=>{if(!document.hidden)void probe()},60000);
+    return ()=>clearInterval(timer);
+  }, []);
 
   return (
     <section className="wrap chapter product doc-fade-in">
@@ -106,6 +124,22 @@ export default function StatusPage() {
       </div>
 
       <article className="panel" style={{ marginTop: 20 }}>
+        {usage===null&&<p role="alert">Workspace metrics unavailable. Refresh to retry.</p>}
+        {usage&&<>
+          <h3>Workspace activity over the last 24 hours</h3>
+          <p>Owner view. Refreshes every minute while visible.</p>
+          <ul className="qh-list">
+            <li>Last chat retention check {usage.last_sweep?formatDate(usage.last_sweep,prefs.dateFormat,prefs.timeZone,true):"unconfirmed"}</li>
+            <li>{usage.jobs} campaign jobs, {usage.failures} failed, {usage.stalled} open longer than 15 minutes</li>
+            <li>95th percentile completion time {usage.p95_seconds==null?"unavailable":usage.p95_seconds.toFixed(1)+" seconds"}</li>
+            <li>{usage.plans} of {usage.hourly_limit} plan requests used in the last hour</li>
+            <li>{usage.calls} recorded model operations, {usage.tokens.toLocaleString()} reported tokens, {usage.missing} missing usage, {usage.unpriced} unpriced</li>
+            <li>Estimated standard text cost {usage.estimate_usd==null?"unavailable":"USD "+usage.estimate_usd}</li>
+          </ul>
+          <small>Based on metered receipts and <a href="https://aistudio.google.com/docs/pricing">published rates</a>. Excludes unresolved calls, free allowances and cache discounts. Check provider billing for actual charges.</small>
+          {(usage.failures>0||usage.stalled>0||usage.missing>0||usage.plans>=usage.hourly_limit)&&<p role="alert">Review failed jobs, missing receipts or hourly limits before retrying.</p>}
+          <hr/>
+        </>}
         <h3>Browser compatibility &amp; maintenance</h3>
         <p>Supported browsers: current versions of Chrome, Edge, Firefox and Safari (desktop and mobile). Older browsers may fall back to standard fonts and reduced visual effects.</p>
         <p>Scheduled updates: Render Free sleeps after idle periods; the first request after a quiet period may take 30–60 seconds to wake up.</p>

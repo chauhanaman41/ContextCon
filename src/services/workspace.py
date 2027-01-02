@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import psycopg
 from psycopg.types.json import Jsonb
 from src.auth.clerk import Principal, verified_invitee
+from src.services.operations import meter_scope, monitor, forget_turns
 from src.services.auth_workspace import (
     ALL_ROLES,
     InviteError,
@@ -105,6 +106,10 @@ def validate_copy(answer,policy):
                 and not re.search(r"discount|guarantee|free|https|www|offer|sale|urgent|password",text,re.I),
                 "Use simple copy without offers, links, claims or other fields.")
     return {"choice":answer["choice"],"messages":messages}
+
+
+def lesson_index(stage,digest,winner):
+    return f"[TYPE:lesson_index] [ID:{stage}] [STATUS:active] [ARTIFACT:{digest}] :: Approved copy variant {winner}"
 
 
 class Team:
@@ -242,7 +247,7 @@ class Team:
         for agent in ("segmentation","channel"):
             reader=self.reader(agent)
             async with reader.reuse_session():
-                if not await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,restricted_reader=reader,alternate_query=entry):
+                if not await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,restricted_reader=reader,alternate_query=entry,timeout_s=60):
                     raise RuntimeError("Customer context indexing incomplete.")
                 context=json.loads(await reader.artifact_get_authorized(datapack="ops",
                     remote_key=ref.remote_content_hash,expected_local_sha256=digest,authorized_trace_hashes={digest}))
@@ -254,9 +259,9 @@ class Team:
         digest=learned["digest"]
         reader=self.reader("copy")
         async with reader.reuse_session():
-            hits=await reader.search_knowledge(datapack="ops",query=digest,
-                policy=ApprovedKnowledgeFilter(allowed_hashes=frozenset({digest})))
-            require(hits,"Approved lesson is missing from shared memory.")
+            found=await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,
+                alternate_query=lesson_index(stage,digest,learned["winner"]),restricted_reader=reader)
+            require(found,"Approved lesson is missing from shared memory.")
             material=json.loads(await reader.artifact_get_authorized(datapack="ops",
                 remote_key=learned["key"],expected_local_sha256=digest,authorized_trace_hashes={digest}))
         verify_lesson(material,stage,learned)
@@ -338,10 +343,14 @@ class Team:
         data,receipt = await self.exchange("analytics","lesson",{"stage":stage,"copy":state.get("creative",{}).get(stage,COPY[stage]),
             "winner":item["winner"],"evidence":item["arms"],"source":state["conversation"]})
         digest = receipt.local_sha256
-        await self.owner.memory_add_and_promote(index_entry=f"[TYPE:lesson_index] [ID:{stage}] [STATUS:active] [ARTIFACT:{digest}] :: Approved copy variant {data['winner']}",
+        entry=lesson_index(stage,digest,data["winner"])
+        await self.owner.memory_add_and_promote(index_entry=entry,
             metadata={"sha256":digest,"status":"active","run_lineage":state["conversation"]})
-        require(await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,
-            restricted_reader=self.reader("copy")),"Waiting for Meko indexing. Retry this review.")
+        reader=self.reader("copy")
+        async with reader.reuse_session():
+            require(await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,
+                alternate_query=entry,restricted_reader=reader,timeout_s=60),
+                "Waiting for Meko indexing. Retry this review.")
         state["lessons"][stage] = {"digest":digest,"key":receipt.remote_content_hash,"winner":item["winner"],"source":state["conversation"]}
         item["status"] = "approved"
 
@@ -549,7 +558,10 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                         )
                     c.execute("INSERT INTO qh_control.crm_workspace(tenant) VALUES (%s) ON CONFLICT DO NOTHING",(tenant,))
                 query = "SELECT revision,state FROM qh_control.crm_workspace WHERE tenant=%s"
-                record = c.execute(query + (" FOR UPDATE" if cmd else ""),(tenant,)).fetchone()
+                # A chat read pins the revision through turn persistence. The initial
+                # read commits before inference, so the model never holds this lock.
+                lock=" FOR UPDATE" if cmd else " FOR SHARE" if read_connection is not None else ""
+                record = c.execute(query + lock,(tenant,)).fetchone()
                 if record is None:
                     record = {"revision":0,"state":{}}
                 rev = record["revision"]
@@ -575,8 +587,11 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                             if not locked["acquired"]:
                                 raise HTTPException(409,"Planning is already in progress.")
                             c.commit()
-                        apply(state,cmd,Team(cfg,db,"crm-"+sha256_canonical([tenant,rev,rh])[:32]),seal)
+                        team=Team(cfg,db,"crm-"+sha256_canonical([tenant,rev,rh])[:32])
+                        team.service.journal.meter=meter_scope(member.workspace_id)
+                        apply(state,cmd,team,seal)
                         if action=="delete" and not test_id:
+                            forget_turns(c,cfg.meko_ops_datapack_id,member.workspace_id,tenant,cmd.account,seal)
                             c.execute("""UPDATE qh_control.workspace_jobs SET result=NULL
                                 WHERE workspace_id=%s AND result ? 'rows'""",(member.workspace_id,))
                         updated = c.execute(
@@ -850,6 +865,19 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
         except Exception as exc:
             raise HTTPException(503, _friendly_workspace_error(exc)) from exc
 
+    @app.get("/api/v1/workspace/monitor")
+    def workspace_monitor(workspace_id:str|None=None,principal:Principal=Depends(principal_dep)):
+        try:
+            with db.connection("app_rw",statement_timeout_ms=5000) as c:
+                member=_resolve_membership(c,principal,workspace_id)
+                if not member.is_owner:
+                    raise PermissionDeniedError("Workspace owner required.")
+                return monitor(c,member.workspace_id,cfg)
+        except PermissionDeniedError as exc:
+            raise HTTPException(403,str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(503,"Workspace metrics unavailable.") from exc
+
     @app.get("/api/v1/workspace/status")
     def workspace_status(
         workspace_id: str | None = Query(default=None),
@@ -909,8 +937,8 @@ def install(app,cfg,db,operator,idem,test_id=None,principal_dep=None):
                     "has_policy": bool(policy),
                     "snapshot_fresh": fresh,
                     "account_count": len(contacts),
-                    "eligible_count": eligible,
-                    "plan_status": st.get("status", "unplanned"),
+                    "eligible_count": eligible if set(member.roles)&{"lifecycle","operations"} else None,
+                    "plan_status": st.get("status", "unplanned") if "lifecycle" in member.roles else None,
                 })
         except PermissionDeniedError as exc:
             raise HTTPException(403, str(exc)) from exc

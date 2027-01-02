@@ -225,3 +225,30 @@ def guide(topic):
         "sales":"List protected accounts, then select an account. Ask to protect it or release it. Check the owner before confirming a change.",
         "privacy":"List opted out accounts or inspect the access log. Select one reference for an opt-out or deletion. Deletion requires typing the reference again. Check retention separately for external stores."
     }[topic],[])
+
+
+READ_SOURCES=frozenset({"summary","profile","history","lessons","results","trace","policy","draft","snapshot","audit","guide"})
+
+
+def topic_signature(words):
+    """Match equivalent topic sets, never message text, suggestions or account values."""
+    aliases={"customers":"accounts","customer":"account","timeline":"history",
+             "interactions":"history","activity":"history","urgent":"critical",
+             "blocked":"excluded","channels":"channel","segments":"segment",
+             "limits":"limit","rules":"policy","lessons":"lesson","tickets":"ticket"}
+    terms={aliases.get(w,w) for w in words if w not in {"tell","about","show","list","those","again","them","please"}}
+    return sorted(terms) if len(terms)>=2 else []
+
+
+def learned_source(turns,options,ref,query_key,words):
+    # Exact matches take precedence. Ambiguous feedback on similar questions abstains.
+    available=[t for t in turns if t.get("ref")==ref and "helpful" in t
+               and t["intent"] in READ_SOURCES and t["intent"] in options]
+    direct=next((t for t in reversed(available) if t.get("query_key")==query_key),None)
+    if direct:return direct
+    topics=topic_signature(words)
+    if not topics:return None
+    similar=[t for t in available if topic_signature(t.get("summary","").split())==topics]
+    if len({(t["intent"],t["helpful"]) for t in similar})==1:
+        return similar[-1]
+    return None

@@ -66,7 +66,8 @@ async function remoteChecks(page, member=false) {
   clock+=86400000*365;
   assert.equal((await rpc("tools/list",{})).tools.length,7);
   console.log("MCP OAuth and automatic refresh passed");
-  if(process.argv.includes("--oauth-only"))return;
+  if(process.argv.includes("--matrix"))await (await import("./command-matrix.mjs")).matrix(page,user,baseURL);
+  else if(process.argv.includes("--oauth-only"))return;
   const call=(name,args={})=>rpc("tools/call",{name,arguments:args});
   if(member) {
     const denied=await call("audience",{role:"privacy"});
@@ -186,7 +187,8 @@ try {
   await clerkSetup({publishableKey,secretKey});
   const {page} = await user("Owner");
   console.log("Signed in");
-  if(process.argv.includes("--oauth-only"))await remoteChecks(page);
+  if(process.argv.includes("--matrix"))await (await import("./command-matrix.mjs")).matrix(page,user,baseURL);
+  else if(process.argv.includes("--oauth-only"))await remoteChecks(page);
   else if(process.argv.includes("--cycles")) await campaign(page);
   else {
   await page.goto("/tool",{waitUntil:"domcontentloaded"});
@@ -351,7 +353,7 @@ try {
   console.log("Hosted workspace checks passed");
   }
 } catch(e) {
-  if(process.argv.includes("--design"))console.log(e.stack?.split("\n").filter(l=>l.includes("check-onboarding.mjs:")||l.includes("intercepts pointer")).slice(-3));
+  if(process.argv.includes("--design"))console.log(e.stack?.split("\n").filter(l=>l.includes("command-matrix.mjs:")||l.includes("check-onboarding.mjs:")||l.includes("intercepts pointer")).slice(-3));
   console.error(e.name, e.errors?.map(err=>[err.code,err.meta?.paramName]) ?? String(e.message).split("\n")[0].slice(0,120));
   process.exitCode=1;
 } finally {

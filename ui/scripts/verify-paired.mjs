@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {trial} from "./paired-model.mjs";
 
-for(const path of process.argv.slice(2)){
+const secondary=[];
+const paths=process.argv.slice(2).filter(arg=>arg!=="--secondary");
+for(const path of paths){
   const {seed,cohort,eligible:n,cycles}=JSON.parse(readFileSync(path,"utf8"));
   const {population,eligible,holdout,converted}=trial(seed);
   assert.equal(population.length,cohort);
@@ -13,6 +15,7 @@ for(const path of process.argv.slice(2)){
   const people=population.filter(p=>p.stage==="activation");
   const copy=(c,i)=>c.variants[c.assignment[i]]??null;
   for(const c of cycles){
+    let rotated=0;
     let total=0,won=0,repeat=0,changes=0,untreated=0,skipped=0;
     const arms=[{n:0,wins:0},{n:0,wins:0}];
     assert.equal(c.assignment.length,people.length);
@@ -28,6 +31,15 @@ for(const path of process.argv.slice(2)){
         const defer=best===original&&!converted(p,original,1,first.variants);
         assert.equal(msg,defer?null:best);
       }
+      // Secondary comparator, declared separately from the original repeat baseline.
+      // Keep first-cycle copy for responders. Rotate other accounts to the other
+      // member of the frozen copy pair. No cycle-two information selects a message.
+      if(c.cycle===2){
+        const previousWin=converted(p,original,1,first.variants);
+        const alternative=first.variants[1-Number(first.assignment[i])];
+        assert(alternative);
+        rotated+=+converted(p,previousWin?original:alternative,2,first.variants);
+      }
       const yes=+converted(p,msg,c.cycle,first.variants);
       if(key==="x")skipped++;
       else {assert(msg);arms[key].n++;arms[key].wins+=yes}
@@ -37,7 +49,9 @@ for(const path of process.argv.slice(2)){
     assert.deepEqual(arms,c.activationEvidence.arms.map(({n,wins})=>({n,wins})));
     assert.deepEqual([total,won,repeat,changes,untreated,holdout.size],
       [c.activation,c.activationConversions,c.repeatBaseline,c.changed,c.holdoutConversions,c.holdout]);
-    console.log({seed,cycle:c.cycle,total,won,repeat,changes,skipped,untreated});
+    if(c.cycle===2)secondary.push({seed,rotated});
+    if(!process.argv.includes("--secondary"))console.log({seed,cycle:c.cycle,total,won,repeat,changes,skipped,untreated});
   }
 }
-assert(process.argv.length>2,"Specify evidence JSON files");
+if(process.argv.includes("--secondary"))console.log(JSON.stringify(secondary));
+assert(paths.length>0,"Specify evidence JSON files");

@@ -127,8 +127,15 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app):
+        from src.services.operations import maintain
         async with remote.manager.run():
-            yield
+            task=asyncio.create_task(maintain(router)) if db_router is None and cfg.amp_postgres_dsn else None
+            try:
+                yield
+            finally:
+                if task:
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
 
     app = FastAPI(
         lifespan=lifespan,
