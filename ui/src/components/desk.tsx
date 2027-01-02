@@ -48,11 +48,11 @@ type Data = {
   policy?: Policy;
   status: string;
   plan: Record<string, Plan>;
-  brief: { priority?: string; objective?: string; channel?: string };
+  brief: { lesson_effect?: string; priority?: string; objective?: string; channel?: string };
   conversation: string;
   evidence: Record<string, { arms: Arm[]; winner: number | null; status: string }>;
   lessons: Record<string, number>;
-  trace: { agent: string; choice?: string; input?: string; lesson?: string; stage?: string }[];
+  trace: { agent: string; choice?: string|number; prompt_hash?:string; input?: string; lesson?: string; stage?: string }[];
   audit: { actor: string; role_name: string; scope: string; at: string; action: string }[];
 };
 
@@ -802,6 +802,7 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
                           </div>
                         ) : (
                           <>
+                            {data.brief.lesson_effect&&<p className="setupNote"><b>How memory changed this plan</b> {data.brief.lesson_effect}</p>}
                             <p>{fmt(data.brief.objective || "")} · Review {fmt(data.brief.priority || "")} first · Lead channel {fmt(data.brief.channel || "")}</p>
                             <RichDataTable
                               scopeKey="plan"
@@ -898,7 +899,9 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
                       ) : (
                         data.trace.map((t, i) => (
                           <div className="lesson" key={i}>
-                            <b>{fmt(t.agent)} · {t.choice ?? (t.lesson ? "Applied approved lesson" : "Observed results")}</b>
+                            <b>{fmt(t.agent)} · {t.agent==="copy"&&t.choice!=null&&["0","1"].includes(String(t.choice))?
+                              (t.lesson?"Approved ":"")+"variant "+(Number(t.choice)+1)+(t.stage?" for "+fmt(t.stage):""):t.choice ?? "Observed results"}</b>
+                            {t.prompt_hash&&<small>Prompt SHA-256 {t.prompt_hash}</small>}
                             <small>Meko artifact · {t.input || t.lesson}</small>
                           </div>
                         ))

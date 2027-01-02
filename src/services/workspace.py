@@ -36,6 +36,7 @@ from src.adapters.meko.adapter import (
     MekoUnavailableError,
 )
 from src.agents.workflows import load_prompt_version
+from src.domain.shared_planning import portable_history, signals, verify_lesson, target, priority
 from src.domain.canonical import sha256_canonical
 from src.domain.workspace import (COPY, RIGHTS, FIELDS, Contact, Result, Command, Role, guard,
                                   parse_rows, observations, usable)
@@ -208,15 +209,51 @@ class Team:
             input_tokens=result.input_tokens,output_tokens=result.output_tokens,
             metadata={"agent_id":agent+"-"+ref.local_sha256[:12]})
         if agent=="quiet" and result.valid:
-            await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed["choice"]})
+            await self.record(agent,{"prompt_hash":digest,"input":ref.local_sha256,"choice":result.parsed["choice"]})
             return result.parsed
         if writer and result.valid:
-            await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed["choice"],
+            await self.record(agent,{"prompt_hash":digest,"input":ref.local_sha256,"choice":result.parsed["choice"],
                                      "copy_hash":sha256_canonical(result.parsed["messages"])})
             return result.parsed
-        await self.record(agent,{"input":ref.local_sha256,"choice":result.parsed or "abstain"})
+        await self.record(agent,{"prompt_hash":digest,"input":ref.local_sha256,"choice":result.parsed or "abstain"})
         require(result.valid and result.parsed in options,"Agent abstained. Review the brief before retrying.")
         return result.parsed
+
+    async def shared_context(self,rows,history):
+        profiles=portable_history(rows,history)
+        # Bind the snapshot to this operation. Only sufficiently supported totals
+        # are searchable. History projections live in the hash-checked artifact.
+        ref=await self.owner.artifact_put_json(datapack="ops",filename="context.json",
+            payload={"scope":self.scope,"profiles":profiles})
+        digest=ref.local_sha256
+        info=signals(profiles)
+        counts={k:v for k,v in info["preferences"].items() if v>=5}
+        returning=info["returning"] if info["returning"]>=5 else "suppressed"
+        await self.owner.memory_add_and_promote(
+            index_entry=f"[TYPE:customer_context] [STATUS:active] [ARTIFACT:{digest}] :: Channel preferences {counts}. Previous interactions {returning}.",
+            metadata={"sha256":digest,"status":"active","run_lineage":self.conv})
+        for agent in ("segmentation","channel"):
+            reader=self.reader(agent)
+            async with reader.reuse_session():
+                if not await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,restricted_reader=reader):
+                    raise RuntimeError("Customer context indexing incomplete.")
+                context=json.loads(await reader.artifact_get_authorized(datapack="ops",
+                    remote_key=ref.remote_content_hash,expected_local_sha256=digest,authorized_trace_hashes={digest}))
+                require(context["scope"]==self.scope and context["profiles"]==profiles,"Shared context mismatch.")
+        await self.record("context",{"input":digest,"choice":"Segmentation and channel verified preferences and history"})
+        return signals(context["profiles"])
+
+    async def verified_lesson(self,stage,learned):
+        digest=learned["digest"]
+        reader=self.reader("copy")
+        async with reader.reuse_session():
+            hits=await reader.search_knowledge(datapack="ops",query=digest,
+                policy=ApprovedKnowledgeFilter(allowed_hashes=frozenset({digest})))
+            require(hits,"Approved lesson is missing from shared memory.")
+            material=json.loads(await reader.artifact_get_authorized(datapack="ops",
+                remote_key=learned["key"],expected_local_sha256=digest,authorized_trace_hashes={digest}))
+        verify_lesson(material,stage,learned)
+        return material
 
     async def plan(self,state):
         policy = state["policy"]
@@ -227,24 +264,32 @@ class Team:
         hits = await self.reader("research").search_knowledge(datapack="brand",query=passage,
                                                               policy=ApprovedKnowledgeFilter())
         snippets = [str(h.get("chunk_text") or h.get("text") or h.get("content") or "") for h in hits]
-        norm_target = _norm_passage(passage)
-        match = next(
-            (x for x in snippets if passage in x or (norm_target and norm_target in _norm_passage(x))),
-            None,
-        )
-        require(match,"Brand passage was not found verbatim in Meko. Check indexing and exact wording (e.g. 'Never invent discounts or SLA numbers.').")
-        excerpt = passage if passage in match else norm_target
-        segments = dict(Counter(c["stage"] for c in rows.values()))
-        brief = {"brand":excerpt,"segments":segments}
-        brief["prior_outcomes"] = dict(Counter(
-            event["converted"] for k in rows for event in state.get("history",{}).get(k,[])
-            if event["kind"]=="results"))
-        brief["approved_preferences"] = {stage:{"use":lesson["winner"],"avoid":1-lesson["winner"]}
-            for stage,lesson in state["lessons"].items() if stage in segments}
-        brief["returning"] = sum(any(e["kind"]=="results" for e in state.get("history",{}).get(k,[])) for k in rows)
+        require(any(passage in x for x in snippets),"The exact approved passage was not found in Meko.")
+        verified={stage:await self.verified_lesson(stage,lesson)
+                  for stage,lesson in state["lessons"].items() if any(c["stage"]==stage for c in rows.values())}
+        history=state.get("history",{})
+        now=datetime.now(timezone.utc)
+        deferred=[k for k,r in rows.items() if not target(verified.get(r["stage"]),r["stage"],history.get(k,[]),now)]
+        for k in deferred:
+            del rows[k]
+        require(rows,"All eligible accounts recently received the approved message without converting. Wait seven days before repeating it.")
+        shared=await self.shared_context(rows,history)
+        segments=dict(Counter(c["stage"] for c in rows.values()))
+        brief={"brand":passage,"segments":segments,**shared}
+        brief["approved_preferences"]={stage:{"use":m["winner"],"avoid":1-m["winner"]}
+            for stage,m in verified.items() if stage in segments}
         brief["objective"] = await self.choose("research",brief,["adoption","retention","expansion","service recovery"])
         brief["priority"] = await self.choose("segmentation",brief,sorted(segments))
-        reach = dict(Counter(c["preferred"] for c in rows.values()))
+        proposed=brief["priority"]
+        brief["priority"]=priority(proposed,{k:m for k,m in verified.items() if k in segments})
+        if verified:
+            note=(f"Approved evidence prioritizes {brief['priority']} (agent proposed {proposed}). "
+                  f"Deferred {len(deferred)} recent non-converters for seven days to avoid repeating the same copy.")
+            if not brief["approved_preferences"]:
+                note=f"Deferred {len(deferred)} recent non-converters. No remaining segment has an active lesson."
+            brief["lesson_effect"]=note
+            await self.record("targeting",{"choice":note,"lesson":state["lessons"][brief["priority"] if brief["approved_preferences"] else sorted(verified)[0]]["digest"]})
+        reach=shared["preferences"]
         brief["channel"] = await self.choose("channel",{**brief,"reach":reach},sorted(reach))
         plan = {}
         state["creative"] = {}
@@ -253,14 +298,8 @@ class Team:
             require(choices,"All copy blocked for "+stage)
             learned = state["lessons"].get(stage)
             if learned:
-                digest = learned["digest"]
-                reader = self.reader("copy")
-                hits = await reader.search_knowledge(datapack="ops",query=digest,
-                    policy=ApprovedKnowledgeFilter(allowed_hashes=frozenset({digest})))
-                require(hits,"Approved lesson is missing from shared memory.")
-                material = json.loads(await reader.artifact_get_authorized(datapack="ops",
-                    remote_key=learned["key"],expected_local_sha256=digest,authorized_trace_hashes={digest}))
-                require(material["stage"]==stage and material["winner"]==learned["winner"],"Lesson scope changed.")
+                digest=learned["digest"]
+                material=verified[stage]
                 choices={str(i):t for i,t in enumerate(material["copy"]) if usable(t,policy)}
                 variant = material["winner"]
                 require(str(variant) in choices,"Withdraw the conflicting lesson before planning.")
@@ -281,6 +320,8 @@ class Team:
                 if prior and prior["converted"]=="no" and not learned and len(choices)==2 and prior["message"]==choices[str(v)]:
                     v=1-v
                 plan[k] = {"stage":stage,"channel":rows[k]["preferred"],"variant":v,"message":choices[str(v)]}
+        require(set(plan)==set(rows),"Incomplete target coverage.")
+        state["deferred"]=deferred
         state.update(plan=plan,brief=brief,status="draft",evidence={},trace=self.traces,conversation=self.conv)
 
     async def learn(self,state,stage):
@@ -294,12 +335,12 @@ class Team:
             metadata={"sha256":digest,"status":"active","run_lineage":state["conversation"]})
         require(await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,
             restricted_reader=self.reader("copy")),"Waiting for Meko indexing. Retry this review.")
-        state["lessons"][stage] = {"digest":digest,"key":receipt.remote_content_hash,"winner":item["winner"]}
+        state["lessons"][stage] = {"digest":digest,"key":receipt.remote_content_hash,"winner":item["winner"],"source":state["conversation"]}
         item["status"] = "approved"
 
 
 def invalidate(state):
-    state.update(plan={},status="unplanned",trace=[],brief={},evidence={},conversation=None)
+    state.update(plan={},deferred=[],status="unplanned",trace=[],brief={},evidence={},conversation=None)
 
 
 def apply(state,cmd,team,seal):
@@ -340,7 +381,11 @@ def apply(state,cmd,team,seal):
         require(len(cleaned_policy.passage)>=8,"Approved brand passage must be at least 8 characters.")
         require(all(0<len(w)<=60 for w in cleaned_policy.blocked),"Each blocked phrase must be 1 to 60 characters.")
         require(len(set(cleaned_policy.channels))==len(cleaned_policy.channels),"Duplicate channel.")
+        if re.search(r"(?i)ignore (?:all |previous )*instructions|system prompt|<[^>]+>|https?://|@",cleaned_policy.passage):
+            raise ValueError("Use plain, approved brand copy only.")
         state["policy"]=cleaned_policy.model_dump()
+        versions=state.setdefault("policy_versions",[])
+        versions.append({"at":datetime.now(timezone.utc).isoformat(),"digest":sha256_canonical(state["policy"])})
         invalidate(state)
     elif action in ("hold","resolve","protect","release","optout","delete"):
         require(key in contacts,"Unknown account.")
@@ -404,6 +449,8 @@ def view(state,role):
         row = {k:c[k] for k in FIELDS[role]}
         if role in ("lifecycle","operations"):
             row["decision"] = ("Refresh snapshot" if c["account"] not in current or not fresh else guard(c,policy) if policy else "Policy required")
+        if role=="lifecycle" and row.get("decision")=="Eligible" and c["account"] in state.get("deferred",[]):
+            row["decision"]="Repeat cooldown"
         rows.append(row)
     result = {"rows":rows}
     allowed = set(FIELDS[role]) | ({"message","converted","variant","channel"} if role=="lifecycle" else set())
@@ -415,6 +462,7 @@ def view(state,role):
                          if key in state["contacts"]}
     if role in ("lifecycle","operations"):
         result["policy"]=policy
+        result["policy_versions"]=state.get("policy_versions",[])
         result["snapshot"]=state.get("snapshot")
     if role=="lifecycle":
         result.update({k:state[k] for k in ("status","plan","evidence","trace","brief","conversation")})

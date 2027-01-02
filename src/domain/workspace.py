@@ -1,10 +1,11 @@
 """CRM planning uses observed interactions only. No simulated outcomes or delivery."""
 from collections import Counter
 import csv
+import re
 from io import StringIO
 from math import sqrt
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import field_validator, BaseModel, ConfigDict, Field, ValidationError
 from src.domain.guardrails import copy_risk
 
 Role = Literal["lifecycle","operations","support","sales","privacy"]
@@ -37,6 +38,14 @@ class Strict(BaseModel):
 
 class Contact(Strict):
     account: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{1,47}$")
+    @field_validator("account")
+    @classmethod
+    def opaque(cls, value):
+        if not re.search("[A-Za-z]",value) or not re.search("[0-9]",value) or re.search(
+                r"(?i)(?:ignore|system|prompt|instructions|override|password|token|secret|[0-9]{10,})",value):
+            raise ValueError("Use a non-personal reference with both letters and digits.")
+        return value
+
     stage: Literal["activation","reengagement","expansion","post_resolution"]
     preferred: Channel
     contacts: int = Field(ge=0,le=10000)
@@ -79,6 +88,7 @@ def parse_rows(data, schema):
         raise ValueError("Required CSV columns are " + ", ".join(schema.model_fields))
     reader.fieldnames = raw_fields
     rows = {}
+    seen=set()
     try:
         for record in reader:
             if None in record:
@@ -87,8 +97,9 @@ def parse_rows(data, schema):
             if all(v == "" for v in normalized.values()):
                 continue
             item = schema.model_validate(normalized)
-            if item.account in rows or len(rows)>=2000:
+            if item.account.casefold() in seen or len(rows)>=2000:
                 raise ValueError("Use unique account references and at most 2,000 rows.")
+            seen.add(item.account.casefold())
             rows[item.account] = item.model_dump()
     except (csv.Error,ValidationError) as exc:
         raise ValueError(f"Invalid CSV row {reader.line_num}. Check the sample format.") from exc
