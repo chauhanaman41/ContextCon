@@ -35,3 +35,28 @@ def test_chat_scope_separates_roles_users_and_workspaces():
         other=start.copy()
         other[position]="different"
         assert chat_scope(*start)!=chat_scope(*other)
+
+
+def test_workspace_errors_preserve_only_trusted_diagnostics():
+    from src.services.workspace import WorkspaceRuleError, _friendly_workspace_error
+    trusted=WorkspaceRuleError("Waiting for Meko indexing. Retry this review.")
+    assert _friendly_workspace_error(ExceptionGroup("transport",[trusted]))==str(trusted)
+    assert "private" not in _friendly_workspace_error(ExceptionGroup("transport",[ValueError("private")]))
+
+
+def test_wider_index_lookup_never_drops_hash_filter(monkeypatch):
+    import asyncio
+    from src.adapters.meko.adapter import OwnerMekoAdapter
+    seen=[]
+    async def pause(_):
+        return None
+    class Reader:
+        async def search_knowledge(self,**args):
+            assert args["policy"].allowed_hashes==frozenset({"pinned"})
+            assert args["datapack"]=="ops"
+            seen.append((args["query"],args["top_k"]))
+            return len(seen)==3
+    monkeypatch.setattr(asyncio,"sleep",pause)
+    assert asyncio.run(OwnerMekoAdapter.poll_promoted_rule(None,query="pinned",expected_digest="pinned",
+        restricted_reader=Reader(),alternate_query="original entry"))
+    assert seen==[("pinned",5),("original entry",50),("pinned",50)]

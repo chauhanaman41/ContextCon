@@ -14,7 +14,7 @@ const client = createClerkClient({ secretKey, publishableKey });
 const browser = await chromium.launch({channel:"chrome"});
 const errors = [];
 const visible = async locator => {
-  try { await expect(locator).toBeVisible({timeout: 75000}); }
+  try { await expect(locator).toBeVisible({timeout: 135000}); }
   catch (error) {
     const page = locator.page();
     console.error("Missing", locator.toString(), "alert", (await page.locator('[role="alert"]').first().textContent({timeout:500}).catch(()=>"none"))?.slice(0,110), String(error.message).slice(0,220));

@@ -39,8 +39,9 @@ export default function PrivacyPage() {
         <article className="panel" style={{ margin: 0 }}>
           <h3>Retention, exports &amp; account closure</h3>
           <ul className="qh-list">
-            <li><b>Deleting an account record:</b> Removes it from Quiet Hours immediately and blocks reimport.</li>
-            <li><b>Audit logs:</b> Keep the most recent 100 workspace reads and actions for accountability.</li>
+            <li>Deleting a CRM record removes the profile, history and linked chat turns in this workspace. It blocks reimport and invalidates active lessons. Previously exported files, de-identified artifacts and provider backups are separate.</li>
+            <li>Quiet AI keeps up to 40 turns per person, role and workspace for up to 30 days. The service clears expired responses on startup and hourly while awake.</li>
+            <li>The privacy view shows the latest 100 audit events. Older audit records and deletion markers remain for accountability.</li>
             <li><b>Practice mode:</b> Stored strictly in your browser; clear anytime with “Remove sample data”.</li>
             <li><b>Closing your account:</b> Export any needed data first, remove invited teammates in Team &amp; invites, then manage your account through the profile menu (Clerk).</li>
           </ul>

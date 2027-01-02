@@ -31,6 +31,11 @@ function SignedInWorkspace() {
 }
 
 function Entry({ error, retry }: { error?: string; retry?: () => void }) {
+  const [waking, setWaking] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setWaking(true), 10000);
+    return () => clearTimeout(timer);
+  }, []);
   return <div className="welcome">
     <aside className="welcomeArt"><Wordmark /><h1>Space for<br/>the <em>right</em><br/>conversation.</h1></aside>
     <div className="authPanel doc-fade-in">
@@ -38,7 +43,7 @@ function Entry({ error, retry }: { error?: string; retry?: () => void }) {
       <h1>{error ? "Workspace unavailable" : "Welcome to Quiet Hours"}</h1>
       {error ? <><p role="alert">{error}</p>
         {retry ? <button className="pill" onClick={retry}>Try again <RefreshCw size={16}/></button> : <Link className="pill" href="/sign-in">Sign in</Link>}
-      </> : <p role="status">Opening your workspace…</p>}
+      </> : <p role="status">{waking ? "The workspace service may be waking up. We’ll keep checking your access for up to two minutes." : "Opening your workspace…"}</p>}
     </div>
   </div>;
 }
@@ -51,9 +56,22 @@ function Workspace({ userId, profile }: { userId?: string; profile?: string }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const timer = setTimeout(() => controller.abort("timeout"), 60000);
-    const get = (path: string, id: string) => fetch("/api/proxy/workspace/" + path +
-      (id ? "?workspace_id=" + encodeURIComponent(id) : ""), { cache: "no-store", signal });
+    const timer = setTimeout(() => controller.abort("timeout"), 120000);
+    async function get(path: string, id: string) {
+      const url = "/api/proxy/workspace/" + path + (id ? "?workspace_id=" + encodeURIComponent(id) : "");
+      // Retry only these two safe startup reads during a cold start.
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        try {
+          const response = await fetch(url, { cache: "no-store", signal });
+          if (attempt >= 2 || ![502, 503, 504].includes(response.status)) return response;
+          await response.body?.cancel();
+        } catch (error) {
+          if (signal.aborted || attempt >= 2) throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+      }
+    }
     async function open() {
       // Ignore the previous browser-wide name, role and workspace preferences.
       const url = new URL(location.href);
@@ -81,7 +99,7 @@ function Workspace({ userId, profile }: { userId?: string; profile?: string }) {
       const setup = !reviewing && (!status.has_policy || !status.snapshot_fresh);
       const view = allowed.find(r => r.id === requested) ||
         allowed.find(r => r.id === (setup ? "operations" : "lifecycle")) || allowed[0];
-      if (signal.aborted) return;
+      signal.throwIfAborted();
       url.searchParams.delete("role");
       if (target.id) url.searchParams.set("workspace_id", me.workspace_id);
       history.replaceState(history.state, "", url);

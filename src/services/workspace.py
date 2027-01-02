@@ -45,9 +45,13 @@ from src.services.campaign import Campaign
 from src.services.recovery import PendingWrite
 
 
+class WorkspaceRuleError(ValueError):
+    """A user-facing workspace rule with a server-authored diagnostic."""
+
+
 def require(condition, message):
     if not condition:
-        raise ValueError(message)
+        raise WorkspaceRuleError(message)
 
 
 def _norm_passage(text: str) -> str:
@@ -66,6 +70,8 @@ def _norm_passage(text: str) -> str:
 
 def _friendly_workspace_error(exc: Exception) -> str:
     """Return an actionable, secret-free diagnostic message for workspace dependency errors."""
+    if isinstance(exc, WorkspaceRuleError):
+        return str(exc)
     if isinstance(exc, ExceptionGroup):
         return _friendly_workspace_error(exc.exceptions[0])
     if isinstance(exc, HTTPException):
@@ -260,7 +266,7 @@ class Team:
         reader=self.reader("copy")
         async with reader.reuse_session():
             found=await self.owner.poll_promoted_rule(query=digest,expected_digest=digest,
-                alternate_query=lesson_index(stage,digest,learned["winner"]),restricted_reader=reader)
+                alternate_query=lesson_index(stage,digest,learned["winner"]),restricted_reader=reader,timeout_s=60)
             require(found,"Approved lesson is missing from shared memory.")
             material=json.loads(await reader.artifact_get_authorized(datapack="ops",
                 remote_key=learned["key"],expected_local_sha256=digest,authorized_trace_hashes={digest}))

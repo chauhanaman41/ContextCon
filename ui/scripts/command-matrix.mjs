@@ -6,7 +6,7 @@ import {writeFileSync} from "node:fs";
 export async function matrix(owner,user,origin){
   const root="/api/proxy/workspace";
   const headers=()=>({Origin:origin,"Idempotency-Key":randomUUID()});
-  const me=await owner.request.get(root+"/me",{maxRetries:2});
+  const me=await owner.request.get(root+"/me",{maxRetries:2,timeout:120000});
   assert.equal(me.status(),200);
   const workspace=(await me.json()).workspace_id;
   const records=[];
@@ -38,7 +38,7 @@ export async function matrix(owner,user,origin){
     }
     console.log(role,"joined");
     await page.goto("/tool?workspace_id="+workspace,{waitUntil:"domcontentloaded"});
-    await expect(page.locator(".stats")).toBeVisible({timeout:45000}).catch(async err=>{
+    await expect(page.locator(".stats")).toBeVisible({timeout:135000}).catch(async err=>{
       console.log(role,"missing stats",await page.locator("h1").allTextContents(),(await page.locator("[role=alert]").allTextContents()).map(s=>s.slice(0,80)));
       throw err
     });
