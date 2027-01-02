@@ -439,6 +439,8 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
           action === "plan" ? "Draft plan created with Meko Cloud." :
           action === "policy" ? "Contact policy saved." :
           action === "import" ? "CRM snapshot imported." :
+          action === "accept" ? "Lesson approved in Meko." :
+          action === "results" ? "Results recorded. Review the evidence in Lessons." :
           "Workspace updated.";
         say(msg);
         // Offer instant Undo on reversible hold/protection actions.
@@ -451,6 +453,7 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
           undoLabel: revAct && acc ? `Undo (${fmt(revAct)})` : undefined,
           onUndo: revAct && acc ? () => void sync(revAct, { account: acc }) : undefined,
         });
+        return msg;
       }
     } catch (e) {
       if (!action) set(undefined);
@@ -607,9 +610,9 @@ export function Desk({ role, startTab, name, switchRole, workspaceId, isOwner, g
 
         <div className="dockLinks"><Link href="/practice" aria-label="Practice mode" title="Practice mode"><Sparkles size={18}/></Link><Link href="/docs" title="Field guide" aria-label="Field guide"><FileText size={18}/></Link></div>
             {data && !showTeam && <QuietAI key={workspaceId+id} role={id} query={wsOnlyQs} rows={data.rows}
-              revision={data.revision} locked={busy||prefs.readOnly} review={(action,account)=>request(
-                "Confirm "+action+" "+account,action,{account},action==="plan"?"Create a reviewable draft using Meko? No messages will be sent.":undefined
-              )}/>}
+              revision={data.revision} locked={busy||prefs.readOnly} run={sync}
+              progress={busy?("Working on "+(busyAction||"request")+" · "+elapsed+"s"):error}
+              />}
         </div>
         <nav aria-label="Current tools" className={id==="operations"&&!showTeam?"policyNav":""}>
           {role.tabs.map((t, i) => {

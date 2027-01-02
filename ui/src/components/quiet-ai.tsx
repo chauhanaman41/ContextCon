@@ -1,13 +1,14 @@
 "use client";
 
+import {QuietTask,type Proposal,type Execute} from "./quiet-task";
 import {useAuth} from "@clerk/nextjs";
 import {useEffect,useRef,useState} from "react";
 import {ArrowUp,Expand,Minimize2,Sparkles,X,Copy,Check,Square} from "lucide-react";
 
 type Turn={account?:string;guidance?:string;table?:Record<string,unknown>[];summary:string;answer?:string;intent:string;revision:number;conversation:string;
-  suggestion?:{action:string;account:string}};
+  receipt?:string;source?:string;helpful?:boolean;learned?:boolean;suggestion?:Proposal};
 type Props={role:string;query:string;rows:{account:string;[k:string]:string}[];revision:number;locked:boolean;
-  review:(action:string,account:string)=>void};
+  run:Execute;progress:string};
 
 export function QuietAI(props:Props){
   return process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?<SignedChat {...props}/>:<Chat {...props}/>;
@@ -18,7 +19,7 @@ function SignedChat(props:Props){
   return <Chat {...props} getToken={getToken}/>;
 }
 
-function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?:()=>Promise<string|null>}){
+function Chat({role,query,rows,revision,locked,run,progress:taskStatus,getToken}:Props&{getToken?:()=>Promise<string|null>}){
   const box=useRef<HTMLDialogElement>(null);
   const end=useRef<HTMLDivElement>(null);
   const [open,show]=useState(false),[wide,expand]=useState(false);
@@ -73,9 +74,9 @@ function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?
       .catch(()=>{if(!ctrl.signal.aborted)fail("History unavailable. Check your workspace access.")});
     return ()=>ctrl.abort();
   },[open,role,query,endpoint]);
-  useEffect(()=>{end.current?.scrollIntoView({block:"nearest"})},[turns,busy,draft,facts]);
+  useEffect(()=>{end.current?.scrollIntoView({block:"nearest"})},[turns,busy,draft,facts,notice]);
   async function send(question:string){
-    if(busy||question.trim().length<2)return;
+    if(busy||locked||question.trim().length<2)return;
     const mentioned=rows.filter(row=>question.toLowerCase().split(/[^a-z0-9_-]+/).includes(row.account.toLowerCase()));
     const target=question.trim().toLowerCase()==="list eligible accounts"?"":mentioned.length===1?mentioned[0].account:account;
     if(target!==account)pick(target);
@@ -138,9 +139,24 @@ function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?
   const selected=rows.find(row=>row.account===account);
   const accounts=rows.map(row=>row.account);
   const last=turns[turns.length-1];
-  const prompts=account?[...(last?.intent==="history"?["Explain this account"]:["Show account history","Explain this account"]),
-    ...(selected?.decision?["List eligible accounts"]:role==="support"?[selected?.ticket==="P1"||selected?.ticket==="P2"?"Resolve this hold":"Place a support hold"]:[])]:
-    ["Summarize this audience",...(role==="lifecycle"?["What worked?","Draft a campaign","Explain the decision trail"]:role==="operations"?["Explain the contact policy","List eligible accounts"]:["List accounts","Help"])];
+  const department:Record<string,string[]>={
+    operations:["Import CRM snapshot","Update contact policy","Show snapshot status"],
+    lifecycle:["Draft a campaign","Show draft messages","Approve plan","Export plan","Upload outcomes","What worked?","Approve lesson","Explain the decision trail"],
+    support:["List urgent tickets","Place a support hold","Resolve this hold"],
+    sales:["List protected accounts","Protect this account","Release this account"],
+    privacy:["List opted out accounts","Opt out this account","Show access log","Delete account"]
+  };
+  const prompts=[...(account?[last?.intent==="history"?"Explain this account":"Show account history",...(last?.intent==="history"?[]:["Explain this account"])]:["Summarize this audience"]),...(department[role]||[])];
+  async function rate(turn:Turn,helpful:boolean){
+    try{
+      const result=await fetch("/api/proxy/workspace/quiet/feedback"+query,{method:"POST",
+        headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
+        body:JSON.stringify({conversation:turn.conversation,role,helpful})});
+      if(!result.ok)throw Error();
+      set(prev=>prev.map(t=>t.conversation===turn.conversation?{...t,helpful}:t));
+      announce(helpful?"I’ll remember which source helped and check it again next time.":"I’ll avoid that interpretation when an alternative is available.");
+    }catch{fail("Could not record feedback. Refresh and ask again.")}
+  }
   async function copy(t:Turn,i:number){
     try{
       await navigator.clipboard.writeText([t.answer,...(t.table||[]).map(row=>Object.entries(row).map(([k,v])=>k+" "+v).join(" · ")),t.guidance].filter(Boolean).join("\n"));
@@ -164,17 +180,24 @@ function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?
           return <article key={t.conversation+i}>
             <div className="qaQuestion">{t.summary||t.intent}</div>
             <strong className="qaBy"><Sparkles size={15}/>Quiet AI</strong>
-            <p>{current?t.answer?.split("**").map((part,j)=>j%2?<strong key={j}>{part}</strong>:part):"The workspace has changed. Ask again for a current answer."}</p>
+            <p>{current?t.answer?.split("**").map((part,j)=>j%2?<strong key={j}>{part}</strong>:part):t.receipt||"The workspace has changed. Ask again for a current answer."}</p>
             {current&&columns.length>0&&<div className="qaData" role="region" aria-label="Answer data" tabIndex={0}><table>
               <thead><tr>{columns.map(k=><th key={k}>{k}</th>)}</tr></thead>
               <tbody>{t.table!.map((row,j)=><tr key={j}>{columns.map(k=><td key={k} data-label={k}>{String(row[k]??"—")}</td>)}</tr>)}</tbody>
             </table></div>}
+            {current&&t.learned&&<small>Used your feedback and checked the current source.</small>}
             {current&&t.guidance&&<div className="qaAdvice">{t.guidance}</div>}
-            <div className="qaSource"><details><summary>Decision source</summary>AMP revision {t.revision} · Meko conversation {t.conversation}</details>
+            <div className="qaSource"><details><summary>Decision source</summary>{t.source} · AMP revision {t.revision} · Meko conversation {t.conversation}</details>
               {current&&<button aria-label="Copy answer" title="Copy answer" onClick={()=>copy(t,i)}>{copied===i?<Check size={16}/>:<Copy size={16}/>}</button>}</div>
-            {t.suggestion&&i===turns.length-1&&current&&<button className="pill" disabled={locked||busy} onClick={()=>{
-              box.current?.close();review(t.suggestion!.action,t.suggestion!.account)
-            }}>Review {t.suggestion.action} {t.suggestion.account}</button>}
+            {current&&!t.intent.startsWith("task_")&&<div className="chipRow">
+              <button className="chipBtn" aria-pressed={t.helpful===true} onClick={()=>rate(t,true)}>Helpful</button>
+              <button className="chipBtn" aria-pressed={t.helpful===false} onClick={()=>rate(t,false)}>Missed my question</button>
+            </div>}
+            {t.suggestion&&i===turns.length-1&&current&&<QuietTask proposal={t.suggestion} locked={locked||busy}
+              execute={run} complete={message=>{announce(message);
+                set(prev=>prev.map(item=>item.conversation===t.conversation?
+                  {...item,receipt:message,suggestion:undefined,summary:t.intent==="task_delete"?"Delete account":item.summary}:item));
+                if(t.suggestion?.action==="delete")pick("")}}/>}
           </article>;
         })}
         {busy&&<><div className="qaQuestion">{pending}</div><div className="qaSnapshot">
@@ -185,6 +208,7 @@ function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?
         {draft&&<div className="qaAdvice">{draft}<span aria-hidden="true"> ▍</span></div>}
         <p role="status" className="qaThinking">{phase}… <span aria-hidden="true">{seconds}s</span></p>
         {seconds>=15&&<small>Meko is still processing your request. You can close this panel and keep working.</small>}</>}
+        {taskStatus&&<p role="status">{taskStatus}</p>}
         {notice&&<p role="status">{notice}</p>}
         {error&&<p role="alert">{error}</p>}<div ref={end}/>
       </section>
@@ -192,10 +216,10 @@ function Chat({role,query,rows,revision,locked,review,getToken}:Props&{getToken?
         <select value={account} disabled={busy} aria-label="Account context" onChange={e=>pick(e.target.value)}>
           <option value="">Workspace overview</option>{accounts.map(a=><option key={a}>{a}</option>)}
         </select>
-        <div className="chipRow">{prompts.map(q=><button className="chipBtn" disabled={busy} key={q} onClick={()=>send(q)}>{q}</button>)}</div>
+        <div className="chipRow">{prompts.map(q=><button className="chipBtn" disabled={busy||locked} key={q} onClick={()=>send(q)}>{q}</button>)}</div>
         <form onSubmit={e=>{e.preventDefault();void send(input)}}>
           <textarea ref={editor} rows={2} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(input)}}} aria-label="Ask Quiet AI" maxLength={600} placeholder="Ask about this workspace…" value={input} disabled={busy} onChange={e=>edit(e.target.value)}/>
-          {busy?<button aria-label="Stop generating" title="Stop generating" disabled={stopping} type="button" onClick={()=>void stop()}><Square size={16}/></button>:<button aria-label="Send question" disabled={input.trim().length<2}><ArrowUp/></button>}
+          {busy?<button aria-label="Stop generating" title="Stop generating" disabled={stopping} type="button" onClick={()=>void stop()}><Square size={16}/></button>:<button aria-label="Send question" disabled={locked||input.trim().length<2}><ArrowUp/></button>}
         </form>
         <small>Topics and guidance are saved. Keep personal details out of chat.</small>
       </footer>

@@ -233,6 +233,37 @@ try {
   await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");
   await expect(page.locator(".stats b").first()).toHaveText("8");
   console.log("Saved policy, import and campaign resume passed");
+  if(process.argv.includes("--tasks")){
+    await areas.nth(2).click();
+    await expect(page.locator(".deskInner h1")).toHaveText("Support holds");
+    await page.getByRole("button",{name:"Open Quiet AI"}).click();
+    await page.getByLabel("Account context").selectOption("AC101");
+    const ask=async q=>page.getByRole("button",{name:q,exact:true}).click();
+    for(const task of ["Place a support hold","Resolve this hold"]){
+      await ask(task);
+      const review=page.locator(".qaTask .pill");
+      await visible(review);
+      await review.click();
+      await expect(review).toContainText("Confirm");
+      const posted=page.waitForResponse(r=>r.url().includes("/workspace")&&r.request().method()==="POST"&&!r.url().includes("/quiet"));
+      await review.click();
+      const reply=await posted;
+      assert.equal(reply.status(),200);
+      assert.equal((await reply.json()).rows.find(r=>r.account==="AC101").ticket,task.startsWith("Place")?"P1":"resolved");
+      await expect(review).toHaveCount(0);
+    }
+    await ask("List urgent tickets");
+    const helpful=page.getByRole("button",{name:"Helpful",exact:true}).last();
+    await visible(helpful);
+    await helpful.click();
+    await expect(helpful).toHaveAttribute("aria-pressed","true",{timeout:30000});
+    await ask("List urgent tickets");
+    await visible(page.getByText("Used your feedback and checked the current source."));
+    await page.getByLabel("Close Quiet AI").click();
+    await areas.nth(0).click();
+    await expect(page.locator(".deskInner h1")).toHaveText("Campaign plan");
+    console.log("Confirmed chat writes and verified feedback passed");
+  }
   if (!process.argv.includes("--tools-only")) {
   if (process.argv.includes("--quiet")) {
     await page.getByRole("button",{name:"Open Quiet AI"}).click();

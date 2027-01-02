@@ -65,6 +65,10 @@ def _norm_passage(text: str) -> str:
 
 def _friendly_workspace_error(exc: Exception) -> str:
     """Return an actionable, secret-free diagnostic message for workspace dependency errors."""
+    if isinstance(exc, ExceptionGroup):
+        return _friendly_workspace_error(exc.exceptions[0])
+    if isinstance(exc, HTTPException):
+        return f"Workspace request rejected ({exc.status_code}). Check the current workspace state."
     if isinstance(exc, psycopg.errors.UndefinedTable):
         return "AMP workspace tables are missing. Run: uv run python -m scripts.setup_workspace --confirm-live"
     if isinstance(exc, psycopg.OperationalError):
@@ -151,7 +155,7 @@ class Team:
         self.traces.append({"agent":agent,**details})
 
     async def choose(self,agent,context,options,*,writer=False,emit=None,control=None):
-        prompt,digest = load_prompt_version("compose" if writer else agent, "v2" if agent=="quiet" else "v1")
+        prompt,digest = load_prompt_version("compose" if writer else agent, "v3" if agent=="quiet" else "v1")
         payload,ref = await self.exchange("analytics" if agent=="quiet" else agent,agent,{"prompt":prompt,"context":context,"options":options},control=control)
         def validate(answer):
             if not isinstance(answer,dict) or answer.get("choice") not in options:

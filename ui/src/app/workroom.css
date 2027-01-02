@@ -152,3 +152,10 @@ html body .workroom .topline{background:transparent}
 @media(max-width:590px){.qaBox .chipRow{flex-wrap:wrap}.qaBox .chipBtn{padding:5px 9px;font-size:12px}}
 
 @media(max-width:720px){body:has(nextjs-portal) .dock{bottom:66px}}
+
+.qaTask{border:1px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:12px;min-width:0;background:var(--canvas)}
+.qaTask fieldset{min-width:0;border:0;margin:0;padding:0;display:grid;gap:10px}
+.qaTask label{font-size:14px;min-width:0;display:block}
+.qaTask input:not([type=checkbox]),.qaTask textarea{display:block;width:100%;padding:9px;border:1px solid var(--line);border-radius:8px;color:inherit;background:transparent}
+.qaTask button{white-space:normal;height:auto;overflow-wrap:anywhere}
+.qaBox .chipBtn[aria-pressed=true]{background:var(--violet);color:white}
